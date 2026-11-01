@@ -94,6 +94,7 @@ static class Commands
                 case "get-config": return GetConfig(Micro(solution), Str(a, "section", null));
                 case "set-config": return SetConfig(solution, Micro(solution), Str(a, "section", null), Dict(a, "values"));
                 case "create-variable": return CreateVariable(solution, a);
+                case "create-variables": return CreateVariables(solution, a);
                 case "delete-variable":
                     Aam(solution).DeleteVariable(Str(a, "pou", ""), Req(a, "name"));
                     return SaveAnd(solution, "deleted " + Req(a, "name"));
@@ -332,8 +333,37 @@ static class Commands
         var acc = (RA.CCW.AutomationInterface.Micro800.Types.Variable.AccessRights)Enum.Parse(typeof(RA.CCW.AutomationInterface.Micro800.Types.Variable.AccessRights), Str(a, "access", "ReadWrite"), true);
         var mod = (RA.CCW.AutomationInterface.Micro800.Types.Variable.Modifiers)Enum.Parse(typeof(RA.CCW.AutomationInterface.Micro800.Types.Variable.Modifiers), Str(a, "modifier", "NonRetain"), true);
         var v = Aam(s).CreateVariable(Str(a, "pou", ""), Req(a, "name"), Req(a, "type"), Dims(a), dir, acc, mod, Convert.ToUInt32(Str(a, "stringSize", "0")));
+        if (v != null && v.Modifiers != mod) v.Modifiers = mod;
         SaveAnd(s, "");
         return Props(v);
+    }
+
+    // Creates many variables with one open/save of the solution (create-variable costs ~20 s per call).
+    // Each item takes the same keys as create-variable; a failing item is reported and the rest still run.
+    static object CreateVariables(RA.CCW.AutomationInterface.Types.ICcwSolution s, Dictionary<string, object> a)
+    {
+        var created = new List<string>();
+        var errors = new List<object>();
+        foreach (var o in List(a, "variables"))
+        {
+            var d = (Dictionary<string, object>)o;
+            try
+            {
+                var dir = (RA.CCW.AutomationInterface.Micro800.Types.Variable.Directions)Enum.Parse(typeof(RA.CCW.AutomationInterface.Micro800.Types.Variable.Directions), Str(d, "direction", "Var"), true);
+                var acc = (RA.CCW.AutomationInterface.Micro800.Types.Variable.AccessRights)Enum.Parse(typeof(RA.CCW.AutomationInterface.Micro800.Types.Variable.AccessRights), Str(d, "access", "ReadWrite"), true);
+                var mod = (RA.CCW.AutomationInterface.Micro800.Types.Variable.Modifiers)Enum.Parse(typeof(RA.CCW.AutomationInterface.Micro800.Types.Variable.Modifiers), Str(d, "modifier", "NonRetain"), true);
+                var v = Aam(s).CreateVariable(Str(d, "pou", Str(a, "pou", "")), Req(d, "name"), Req(d, "type"), Dims(d), dir, acc, mod, Convert.ToUInt32(Str(d, "stringSize", "0")));
+                // CreateVariable ignores the modifier argument; setting it on the returned object is what sticks.
+                if (v != null && v.Modifiers != mod) v.Modifiers = mod;
+                created.Add(Req(d, "name"));
+            }
+            catch (Exception e)
+            {
+                errors.Add(new Dictionary<string, object> { { "name", Str(d, "name", "?") }, { "error", (e.InnerException ?? e).Message } });
+            }
+        }
+        if (created.Count > 0) SaveAnd(s, "");
+        return new Dictionary<string, object> { { "created", created }, { "errors", errors } };
     }
 
     // Serializes one POU to CCW's native ACF XML (the same format XmlImportProgram/XmlImportUDFB consume).

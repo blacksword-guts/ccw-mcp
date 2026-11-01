@@ -110,6 +110,7 @@ Run `ccw_help` for the live list.
 |---|---|
 | `ccw_get_config` / `ccw_set_config` | controller settings: general, tcpip, ethernet, startup, serial, usb, memoryCard, modbusTcpServer, … |
 | `ccw_create_variable` / `ccw_delete_variable` | global or POU-local variables |
+| `ccw_create_variables` | many variables in one bridge call (~20 s total) |
 | `ccw_create_data_type` / `ccw_create_define` | structures, arrays, defines |
 | `ccw_export_pou` / `ccw_import_pou` | POU ⇄ CCW native XML |
 | `ccw_write_pou` | create or replace a POU from ST or ladder (`.stf`) text |

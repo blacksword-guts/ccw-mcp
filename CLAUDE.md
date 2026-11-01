@@ -47,6 +47,7 @@ MCP tools (all take optional `solution`, default env `CCW_SOLUTION`):
 | `ccw_datalog_config` | datalog sets |
 | `ccw_get_config {section}` / `ccw_set_config {section, values}` | controller settings via Automation Interface |
 | `ccw_create_variable` / `ccw_delete_variable` | global (no pou) or POU-local variables |
+| `ccw_create_variables {variables:[{name,type,modifier,...}], pou}` | bulk create in one bridge call (~20 s for 100+ vars); returns `created` + per-item `errors` |
 | `ccw_create_data_type {kind: struct\|array}` / `ccw_create_define` | user types / defines |
 | `ccw_export_pou {pou, file}` | POU -> native XML |
 | `ccw_write_pou {name, kind, language, body, variables, replace}` | create/replace POU from ST or LD text |
@@ -117,6 +118,11 @@ You figure them out, once you figure them out. Write down under this header, wha
 17. **Zod strips unknown tool arguments.** A new per-call option (e.g. `log`) must be declared on every tool's schema or the handler never sees it.
 18. **Vaults made before the HMI cache** (`<vault>/.ccw-mcp/hmi-tags.json`) report all HMI pages as `stale` on a plain export. Run `ccw_export_vault {includeHmi:true}` once; later exports reuse the cache.
 19. **KB search is keyword-based (BM25), not semantic.** Rephrase with the words a manual would use (e.g. "privilege violation" rather than "access denied") if the first query misses.
+20. **The Automation Interface cannot set a global's initial value or comment, and ignores the `CreateVariable` modifier.** The bridge now applies the modifier (`Retain`) on the returned object. For defaults, load them in logic on the first scan (`IF NOT CFG_Defaults_Loaded THEN ... END_IF` in the *first* program, retained `CFG_` tags); put descriptions in the vault (notes area of each Tag page). POU locals / FB parameters *do* keep initial values and comments (they go through the XML import).
+21. **`ccw_write_pou {replace:true}` moves the POU to the end of the program order = scan order.** After replacing a program, re-import the ones that must run after it (e.g. an `IO_Outputs` program), then check `ccw_list_pous` `order`.
+22. **Plug-in / expansion modules cannot be added headlessly** (the AI only exposes module counts). Write logic against named raw tags (`AI_..._Raw`) mapped in one I/O program with the `_IO_Px_...` lines commented out, and add the modules in CCW. The raw tags double as simulation inputs.
+23. **Driving the server when its tools are gone (better than gotcha 14):** spawn it with the SDK client - `StdioClientTransport({command:"node", args:["ccw-mcp/src/index.mjs"], env:{CCW_SOLUTION}})` + `callTool(..., undefined, {timeout: 900000})` - so every tool keeps its backup / logging / staging behaviour. Use forward slashes in paths written through bash heredocs (backslashes get eaten).
+24. **No headless build, so verify ST offline:** a small ST interpreter that resolves every name and type class catches most build errors and lets you run the commissioning tests scan by scan. A working one lives in the Claude_Project_Test vault (`Design/Simulation/`). Simulate at a realistic scan time (10 ms), or pulse-based timing looks wrong.
 
 
 

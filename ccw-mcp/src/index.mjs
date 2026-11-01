@@ -167,6 +167,7 @@ PROJECT (offline, fast - reads files directly)
 PROJECT EDITS (via CCW Automation Interface bridge; ~20 s each; auto-backup first; CCW must not have the solution open)
   ccw_get_config / ccw_set_config      controller settings (tcpip, serial, startup, memoryCard, ...)
   ccw_create_variable / ccw_delete_variable
+  ccw_create_variables                 many variables in one call (bulk)
   ccw_create_data_type                 structure or array type
   ccw_create_define                    #define-style constant
   ccw_export_pou                       POU -> CCW native XML
@@ -357,7 +358,21 @@ tool("ccw_create_variable", "Create a global variable (omit pou) or a local vari
   backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `create-var-${a.name}`, () => runBridge("create-variable", resolveSolution(a.solution), a)));
 
-tool("ccw_delete_variable", "Delete a global variable (omit pou) or a POU's local variable. Does not edit logic that still references it.", {
+tool("ccw_create_variables", "Create many global (omit pou) or POU-local variables in one bridge call (~20 s total instead of ~20 s each). Items take the same fields as ccw_create_variable; per-item failures are reported, the rest are still created.", {
+  ...solutionArg,
+  pou: z.string().optional().describe("Default POU for items without their own pou"),
+  variables: z.array(z.object({
+    name: z.string(), type: z.string(), pou: z.string().optional(),
+    direction: z.enum(["Var", "VarInput", "VarOutput"]).optional(),
+    access: z.enum(["Read", "Write", "ReadWrite"]).optional(),
+    modifier: z.enum(["NonRetain", "Retain", "Constant"]).optional(),
+    dimensions: z.array(z.tuple([z.number().int(), z.number().int()])).optional(),
+    stringSize: z.number().int().optional(),
+  })).min(1),
+  backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
+}, (a) => writeOp(a, `create-vars-${a.variables.length}`, () => runBridge("create-variables", resolveSolution(a.solution), { pou: a.pou, variables: a.variables })));
+
+tool("ccw_delete_variable","Delete a global variable (omit pou) or a POU's local variable. Does not edit logic that still references it.", {
   ...solutionArg, name: z.string(), pou: z.string().optional(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `delete-var-${a.name}`, () => runBridge("delete-variable", resolveSolution(a.solution), a)));
 

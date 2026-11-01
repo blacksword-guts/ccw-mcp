@@ -62,6 +62,7 @@ if (bridgeSln) {
   const s = { solution: bridgeSln };
   await call("ccw_get_config", { ...s, section: "tcpip" });
   await call("ccw_create_variable", { ...s, name: "MCP_Smoke_Global", type: "DINT", backup: false });
+  await call("ccw_create_variables", { ...s, backup: false, variables: [{ name: "MCP_Smoke_Bulk1", type: "BOOL" }, { name: "MCP_Smoke_Bulk2", type: "REAL", modifier: "Retain" }] });
   await call("ccw_write_pou", { ...s, name: "MCP_Smoke_ST", body: "Count := Count + 1;\nIF Count > 10 THEN Count := 0; END_IF;", variables: [{ name: "Count", type: "INT" }], replace: true, backup: false });
   await call("ccw_read_pou", { ...s, pou: "MCP_Smoke_ST" });
   await call("ccw_write_pou", { ...s, name: "MCP_Smoke_LD", language: "LD", replace: true, backup: false, variables: [{ name: "Run", type: "BOOL" }, { name: "Motor", type: "BOOL" }],
@@ -71,6 +72,8 @@ if (bridgeSln) {
   await call("ccw_delete_pou", { ...s, pou: "MCP_Smoke_ST", backup: false });
   await call("ccw_delete_pou", { ...s, pou: "MCP_Smoke_LD", backup: false });
   await call("ccw_delete_variable", { ...s, name: "MCP_Smoke_Global", backup: false });
+  await call("ccw_delete_variable", { ...s, name: "MCP_Smoke_Bulk1", backup: false });
+  await call("ccw_delete_variable", { ...s, name: "MCP_Smoke_Bulk2", backup: false });
 }
 
 await client.close();

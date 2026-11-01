@@ -14,7 +14,7 @@ Run `ccw_help` for the live list.
 | Tier | Tools | Speed | Needs |
 |---|---|---|---|
 | Offline file readers | `ccw_solution_info`, `ccw_list_pous`, `ccw_read_pou`, `ccw_list_variables`, `ccw_get_variable`, `ccw_cross_reference`, `ccw_io_map`, `ccw_list_data_types`, `ccw_block_info`, `ccw_logical_values`, `ccw_datalog_config` | ms | nothing (works while CCW is open) |
-| Automation Interface bridge | `ccw_get_config`, `ccw_set_config`, `ccw_create_variable`, `ccw_delete_variable`, `ccw_create_data_type`, `ccw_create_define`, `ccw_export_pou`, `ccw_write_pou`, `ccw_import_pou`, `ccw_delete_pou`, `ccw_hmi_info` | ~20 s per call (~35 s for HMI) | CCW installed; solution **closed** in CCW |
+| Automation Interface bridge | `ccw_get_config`, `ccw_set_config`, `ccw_create_variable`, `ccw_create_variables` (bulk - use it for more than two), `ccw_delete_variable`, `ccw_create_data_type`, `ccw_create_define`, `ccw_export_pou`, `ccw_write_pou`, `ccw_import_pou`, `ccw_delete_pou`, `ccw_hmi_info` | ~20 s per call (~35 s for HMI) | CCW installed; solution **closed** in CCW |
 | Live controller (EtherNet/IP) | `ccw_plc_discover`, `ccw_plc_identity`, `ccw_plc_list_tags`, `ccw_plc_read`, `ccw_plc_write` | ms | PLC reachable on TCP 44818 |
 
 ## Typical workflows

@@ -13,6 +13,14 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - Logbook: `ccw_log_add`, `ccw_log_list`, `ccw_log_update`; generated `Log.md` index and a Logbook section on
   every related page. Every project edit made through the server is logged automatically (`log: false` to skip).
 - `ccw_export_vault` caches the last HMI read so plain exports keep HMI pages.
+- `ccw_create_variables` (bridge `create-variables`): create many variables with one open/save of the solution
+  (~20 s total instead of ~20 s per variable); per-item errors are reported, the rest are still created.
+
+### Fixed
+- `ccw_create_variable`: `modifier` (e.g. `Retain`) was silently ignored by the Automation Interface; the bridge
+  now sets it on the created variable.
+- FB-instance parameters/locals of user function blocks (e.g. an `R_TRIG` inside an FB) were shown with a wrong
+  data type (`DINT`) because POU ids overlap data-type ids in the project database.
 
 ### Changed
 - Minimum Node.js is now 22 (Node 20 is end-of-life); CI tests Node 22 and 24 using `actions/checkout@v7` and `actions/setup-node@v7`.
