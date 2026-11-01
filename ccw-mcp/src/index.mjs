@@ -11,7 +11,9 @@ import { openDb } from "./projectdb.mjs";
 import { parseStf, rungToText, references } from "./ladder.mjs";
 import { runBridge, backupSolution, listBackups, ccwProcesses, DATA_DIR } from "./bridge.mjs";
 import { withSession, discover } from "./cip.mjs";
-import { buildVault, writeVault } from "./vault.mjs";
+import { buildVault, writeVault, linkIndex } from "./vault.mjs";
+import { ingestFile, search, listSources, KB_EXTENSIONS } from "./kb.mjs";
+import { addEntry, listEntries, updateEntry, refreshIndex } from "./logbook.mjs";
 
 const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
 
@@ -68,7 +70,52 @@ async function writeOp(args, reason, fn) {
   const c = ctx(args.solution);
   const backup = args.backup === false ? null : backupSolution(c.sol, reason);
   const result = await fn(c);
-  return { result, backup, note: "Saved to disk. If the solution is open in CCW, reopen it to see the change; then Build in CCW." };
+  // If the project has a vault, every edit made through the server is recorded in its logbook.
+  let logged = null;
+  const vault = path.join(c.sol.dir, `${c.sol.name}_Vault`);
+  if (args.log !== false && fs.existsSync(vault)) {
+    try {
+      const { solution, backup: _b, body, log: _l, ...rest } = args;
+      const details = [
+        "Made through ccw-mcp (not yet built or downloaded - Build in CCW to verify).", "",
+        "```json", JSON.stringify(rest, null, 2), "```",
+        ...(body ? ["", "Source:", "", "```", body, "```"] : []),
+        ...(backup ? ["", `Backup taken before the change: \`${backup}\``] : []),
+      ].join("\n");
+      logged = addEntry(vault, {
+        title: reason.replace(/-/g, " "), kind: "change", summary: `Project edit: ${reason.replace(/-/g, " ")}.`, details,
+        related: [args.name, args.pou].filter(Boolean), status: null, recordedBy: "ccw-mcp (automatic)",
+      }, linkIndex(buildVault(projectModel(ctx(args.solution))))).page;
+    } catch (e) { logged = `not logged: ${e.message}`; }
+  }
+  return { result, backup, logged, note: "Saved to disk. If the solution is open in CCW, reopen it to see the change; then Build in CCW." };
+}
+
+/** Default vault folder; refuses locations inside the CCW project itself. */
+function vaultDirOf(c, dir) {
+  const d = path.resolve(dir ?? path.join(c.sol.dir, `${c.sol.name}_Vault`));
+  const projectDirs = c.sol.projects.map((p) => path.dirname(p.file).toLowerCase());
+  if (d.toLowerCase() === c.sol.dir.toLowerCase() || projectDirs.some((p) => (d.toLowerCase() + path.sep).startsWith(p + path.sep))) {
+    throw new Error(`Refusing to use a vault inside the CCW project itself (${d}); pick a separate folder.`);
+  }
+  return d;
+}
+
+/** Project data for buildVault (everything except HMI tags, logbook and sources). */
+function projectModel(c) {
+  const pous = c.db.pous.map((p) => {
+    const f = findPouFile(c.resDir, p.name, ".stf");
+    const locals = p.type === "program"
+      ? c.db.variables.filter((v) => v.pou?.toLowerCase() === p.name.toLowerCase()).map((v) => ({ name: v.name, type: v.type, direction: v.direction === "internal" ? null : v.direction, initialValue: v.initialValue, comment: v.comment }))
+      : (c.db.blockSignature(p.name)?.params ?? []).map((x) => ({ name: x.name, type: x.type, direction: String(x.direction).toLowerCase() === "local" ? null : String(x.direction).toLowerCase(), initialValue: x.initialValue, comment: x.comment }));
+    return { ...p, locals, parsed: f ? parseStf(fs.readFileSync(f, "latin1")) : null };
+  });
+  return {
+    solution: { name: c.sol.name, path: c.sol.path },
+    controller: { catalog: c.db.configuration, ip: defaultIp(c), resource: c.db.resource?.name },
+    pous,
+    globals: c.db.variables.filter((v) => v.scope === "global" && v.kind !== "system"),
+  };
 }
 
 function xmlEsc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
@@ -130,6 +177,15 @@ PROJECT EDITS (via CCW Automation Interface bridge; ~20 s each; auto-backup firs
   ccw_backup / ccw_list_backups
 DOCUMENTATION
   ccw_export_vault                     project -> Obsidian vault of linked Markdown (POUs, tags, I/O, HMI); keeps your notes on regenerate
+KNOWLEDGE BASE (in the vault)
+  ccw_kb_ingest          add PDF manuals / specs / sign-off sheets / notes (PDF text per page, original kept)
+  ccw_kb_search          BM25 search across sources, logbook and project pages; returns [[Page#Section]] citations
+  ccw_kb_list            documents in the knowledge base
+LOGBOOK (in the vault)
+  ccw_log_add            record a diagnosis / change / commissioning / maintenance / incident / note, linked to tags & POUs
+  ccw_log_list           entries, filter by related item, kind, status, date
+  ccw_log_update         change status (open -> resolved) and append a follow-up
+  (every project edit made through this server is logged automatically when the vault exists; pass log=false to skip)
 CCW APP
   ccw_ccw_status / ccw_open_in_ccw     is CCW running / is the solution locked; launch CCW on the solution
 LIVE CONTROLLER (EtherNet/IP CIP, global variables only)
@@ -287,7 +343,7 @@ tool("ccw_get_config", "Read controller configuration through CCW's Automation I
 }, async (a) => runBridge("get-config", resolveSolution(a.solution), { section: a.section }));
 
 tool("ccw_set_config", "Change controller configuration in the project (not the live PLC), e.g. section=tcpip values={IpAddress:'192.168.1.10', EnableDHCP:false}. Backs up first. Download from CCW afterwards.", {
-  ...solutionArg, section: z.string(), values: z.record(z.string(), z.any()), backup: z.boolean().optional(),
+  ...solutionArg, section: z.string(), values: z.record(z.string(), z.any()), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `set-config-${a.section}`, () => runBridge("set-config", resolveSolution(a.solution), { section: a.section, values: a.values })));
 
 tool("ccw_create_variable", "Create a global variable (omit pou) or a local variable of a POU. type = any IEC/CCW type or FB name (BOOL, INT, DINT, REAL, TIME, STRING, TON, ...).", {
@@ -298,11 +354,11 @@ tool("ccw_create_variable", "Create a global variable (omit pou) or a local vari
   modifier: z.enum(["NonRetain", "Retain", "Constant"]).optional(),
   dimensions: z.array(z.tuple([z.number().int(), z.number().int()])).optional().describe("Array bounds, e.g. [[1,10]]"),
   stringSize: z.number().int().optional(),
-  backup: z.boolean().optional(),
+  backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `create-var-${a.name}`, () => runBridge("create-variable", resolveSolution(a.solution), a)));
 
 tool("ccw_delete_variable", "Delete a global variable (omit pou) or a POU's local variable. Does not edit logic that still references it.", {
-  ...solutionArg, name: z.string(), pou: z.string().optional(), backup: z.boolean().optional(),
+  ...solutionArg, name: z.string(), pou: z.string().optional(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `delete-var-${a.name}`, () => runBridge("delete-variable", resolveSolution(a.solution), a)));
 
 tool("ccw_create_data_type", "Create a user data type: kind=struct with fields [{name,type}], or kind=array with type and dimensions [[lo,hi],...].", {
@@ -310,11 +366,11 @@ tool("ccw_create_data_type", "Create a user data type: kind=struct with fields [
   fields: z.array(z.object({ name: z.string(), type: z.string() })).optional(),
   type: z.string().optional().describe("Element type for arrays"),
   dimensions: z.array(z.tuple([z.number().int(), z.number().int()])).optional(),
-  backup: z.boolean().optional(),
+  backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `create-type-${a.name}`, () => runBridge(a.kind === "struct" ? "create-struct" : "create-array", resolveSolution(a.solution), a)));
 
 tool("ccw_create_define", "Create a define word (named constant substituted at compile time).", {
-  ...solutionArg, name: z.string(), value: z.string(), backup: z.boolean().optional(),
+  ...solutionArg, name: z.string(), value: z.string(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `create-define-${a.name}`, () => runBridge("create-define", resolveSolution(a.solution), a)));
 
 tool("ccw_export_pou", "Export a POU to CCW's native XML (variables + body). Returns the XML; also saved to `file` if given.", {
@@ -338,7 +394,7 @@ tool("ccw_write_pou", "Create (or replace) a POU from source text. language ST: 
   })).optional(),
   comment: z.string().optional(),
   replace: z.boolean().optional().describe("Overwrite an existing POU with this name"),
-  backup: z.boolean().optional(),
+  backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `write-pou-${a.name}`, async () => {
   const kind = a.kind ?? "program", language = a.language ?? "ST";
   let body = a.body;
@@ -349,11 +405,11 @@ tool("ccw_write_pou", "Create (or replace) a POU from source text. language ST: 
 }));
 
 tool("ccw_import_pou", "Import a POU from a CCW native XML file (e.g. produced by ccw_export_pou, possibly edited). Backs up first.", {
-  ...solutionArg, file: z.string(), name: z.string().optional().describe("Override POU name"), replace: z.boolean().optional(), backup: z.boolean().optional(),
+  ...solutionArg, file: z.string(), name: z.string().optional().describe("Override POU name"), replace: z.boolean().optional(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, "import-pou", () => runBridge("import-pou", resolveSolution(a.solution), { file: path.resolve(a.file), pou: a.name, replace: !!a.replace })));
 
 tool("ccw_delete_pou", "Delete a POU from the controller project. Backs up first.", {
-  ...solutionArg, pou: z.string(), backup: z.boolean().optional(),
+  ...solutionArg, pou: z.string(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `delete-pou-${a.pou}`, () => runBridge("delete-pou", resolveSolution(a.solution), { pou: a.pou })));
 
 function summarizeHmi(data) {
@@ -389,33 +445,95 @@ tool("ccw_export_vault", "Write the controller project as an Obsidian vault of l
   includeHmi: z.boolean().optional().describe("Also add PanelView tags (uses the bridge, ~35 s)"),
 }, async (a) => {
   const c = ctx(a.solution);
-  const dir = path.resolve(a.dir ?? path.join(c.sol.dir, `${c.sol.name}_Vault`));
-  const projectDirs = c.sol.projects.map((p) => path.dirname(p.file).toLowerCase());
-  if (dir.toLowerCase() === c.sol.dir.toLowerCase() || projectDirs.some((d) => (dir.toLowerCase() + path.sep).startsWith(d + path.sep))) {
-    throw new Error(`Refusing to write the vault into the CCW project itself (${dir}); pick a separate folder.`);
-  }
-  const pous = c.db.pous.map((p) => {
-    const f = findPouFile(c.resDir, p.name, ".stf");
-    const locals = p.type === "program"
-      ? c.db.variables.filter((v) => v.pou?.toLowerCase() === p.name.toLowerCase()).map((v) => ({ name: v.name, type: v.type, direction: v.direction === "internal" ? null : v.direction, initialValue: v.initialValue, comment: v.comment }))
-      : (c.db.blockSignature(p.name)?.params ?? []).map((x) => ({ name: x.name, type: x.type, direction: String(x.direction).toLowerCase() === "local" ? null : String(x.direction).toLowerCase(), initialValue: x.initialValue, comment: x.comment }));
-    return { ...p, locals, parsed: f ? parseStf(fs.readFileSync(f, "latin1")) : null };
-  });
+  const dir = vaultDirOf(c, a.dir);
+  const hmiCache = path.join(dir, ".ccw-mcp", "hmi-tags.json");
   let hmiTags;
   if (a.includeHmi) {
     const res = await runBridge("hmi-dump", c.sol.path, { depth: 12 });
     hmiTags = summarizeHmi(res.Data).tags;
+    fs.mkdirSync(path.dirname(hmiCache), { recursive: true });
+    fs.writeFileSync(hmiCache, JSON.stringify(hmiTags));
+  } else if (fs.existsSync(hmiCache)) {
+    hmiTags = JSON.parse(fs.readFileSync(hmiCache, "utf8")); // reuse the last HMI read so HMI pages don't go stale
   }
-  const pages = buildVault({
-    solution: { name: c.sol.name, path: c.sol.path },
-    controller: { catalog: c.db.configuration, ip: defaultIp(c), resource: c.db.resource?.name },
-    pous,
-    globals: c.db.variables.filter((v) => v.scope === "global" && v.kind !== "system"),
-    hmiTags,
-  });
+  const pages = buildVault({ ...projectModel(c), hmiTags, logEntries: listEntries(dir), sources: listSources(dir) });
   const stats = writeVault(dir, pages);
-  return { vault: dir, pages: pages.size, ...stats, open: "In Obsidian: Open folder as vault -> select this folder, then open Index.md (Graph view shows the links)." };
+  if (fs.existsSync(path.join(dir, "Log"))) refreshIndex(dir);
+  return { vault: dir, pages: pages.size, hmiTags: hmiTags ? `${hmiTags.length}${a.includeHmi ? "" : " (cached from last includeHmi run)"}` : "not included", ...stats, open: "In Obsidian: Open folder as vault -> select this folder, then open Index.md (Graph view shows the links)." };
 });
+
+// ---------- knowledge base ----------
+tool("ccw_kb_ingest", "Add documents to the vault's knowledge base: PDF manuals (text extracted per page), Markdown, text, CSV, HTML - a file or a whole folder. Keeps an untouched copy, writes Sources/<title>.md with one section per PDF page (so answers can cite [[Title#Page 12]]) and links any project tags/POUs the document mentions. Re-ingesting updates the page and keeps notes.", {
+  ...solutionArg,
+  path: z.string().describe("File or folder to ingest"),
+  title: z.string().optional().describe("Page title (single file only). Default: file name"),
+  kind: z.enum(["manual", "spec", "procedure", "signoff", "drawing", "notes", "document"]).optional(),
+  dir: z.string().optional().describe("Vault folder (default <solution folder>/<SolutionName>_Vault)"),
+}, async (a) => {
+  const c = ctx(a.solution);
+  const dir = vaultDirOf(c, a.dir);
+  const src = path.resolve(a.path);
+  if (!fs.existsSync(src)) throw new Error(`Not found: ${src}`);
+  const files = fs.statSync(src).isDirectory()
+    ? fs.readdirSync(src).map((f) => path.join(src, f)).filter((f) => fs.statSync(f).isFile() && KB_EXTENSIONS.includes(path.extname(f).toLowerCase()))
+    : [src];
+  if (!files.length) throw new Error(`No supported files (${KB_EXTENSIONS.join(", ")}) in ${src}`);
+  const known = linkIndex(buildVault(projectModel(c)));
+  const results = [];
+  for (const f of files) {
+    try { results.push({ file: path.basename(f), ...(await ingestFile(dir, f, { title: files.length === 1 ? a.title : undefined, kind: a.kind ?? "document", known })) }); }
+    catch (e) { results.push({ file: path.basename(f), error: e.message }); }
+  }
+  return { vault: dir, results, tip: "Run ccw_export_vault to list new sources on Index.md; ask questions with ccw_kb_search." };
+});
+
+tool("ccw_kb_search", "Search the vault (knowledge-base sources, logbook and generated project pages) with BM25 keyword ranking. Returns ranked sections with a ready citation like [[Micro800 manual#Page 212]] - answer from these snippets and cite them; say so when nothing relevant is found.", {
+  ...solutionArg,
+  query: z.string(),
+  scope: z.enum(["all", "sources", "log", "project"]).optional(),
+  limit: z.number().int().optional(),
+  dir: z.string().optional(),
+}, (a) => {
+  const dir = vaultDirOf(ctx(a.solution), a.dir);
+  const hits = search(dir, a.query, { scope: a.scope ?? "all", limit: a.limit ?? 8 });
+  return { query: a.query, count: hits.length, hits };
+});
+
+tool("ccw_kb_list", "List the documents in the vault's knowledge base.", { ...solutionArg, dir: z.string().optional() }, (a) => listSources(vaultDirOf(ctx(a.solution), a.dir)));
+
+// ---------- logbook ----------
+tool("ccw_log_add", "Record a logbook entry in the vault (Log/): a diagnosis, change, commissioning step, maintenance job, incident or note, linked to the tags/POUs/I/O involved. Entries are permanent records (never regenerated). Diagnoses and incidents start as status=open. Ask the user before logging on their behalf.", {
+  ...solutionArg,
+  title: z.string(),
+  kind: z.enum(["diagnosis", "change", "commissioning", "maintenance", "incident", "note"]),
+  summary: z.string().describe("What happened / what was found - 1-3 sentences"),
+  details: z.string().optional().describe("Markdown: evidence, rung references, values read, steps taken"),
+  related: z.array(z.string()).optional().describe("Tag, alias, POU, 'Pou.local' or HMI tag names - become links"),
+  author: z.string().optional(),
+  status: z.enum(["open", "resolved", "monitoring", "wontfix"]).optional(),
+  date: z.string().optional().describe("ISO date/time; default now"),
+  dir: z.string().optional(),
+}, (a) => {
+  const c = ctx(a.solution);
+  const dir = vaultDirOf(c, a.dir);
+  const res = addEntry(dir, { ...a, recordedBy: "claude via ccw-mcp" }, linkIndex(buildVault(projectModel(c))));
+  return { ...res, tip: "Run ccw_export_vault to add this entry to the related pages' Logbook sections." };
+});
+
+tool("ccw_log_list", "List logbook entries, newest first; filter by related item (tag/POU/alias), kind, status or since (ISO date).", {
+  ...solutionArg,
+  related: z.string().optional(), kind: z.string().optional(), status: z.string().optional(), since: z.string().optional(), limit: z.number().int().optional(),
+  dir: z.string().optional(),
+}, (a) => listEntries(vaultDirOf(ctx(a.solution), a.dir), a));
+
+tool("ccw_log_update", "Update a logbook entry: change its status (e.g. open -> resolved) and/or append a dated follow-up.", {
+  ...solutionArg,
+  page: z.string().describe("Entry page as returned by ccw_log_list, e.g. 'Log/2026-11-01 1405 Bay 3 jog dead'"),
+  status: z.enum(["open", "resolved", "monitoring", "wontfix"]).optional(),
+  followUp: z.string().optional(),
+  author: z.string().optional(),
+  dir: z.string().optional(),
+}, (a) => updateEntry(vaultDirOf(ctx(a.solution), a.dir), a.page, a));
 
 tool("ccw_backup", "Snapshot the whole solution folder (minus caches) to the ccw-mcp backup store.", { ...solutionArg, reason: z.string().optional() }, (a) => {
   const sol = parseSolution(resolveSolution(a.solution));

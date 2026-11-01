@@ -49,6 +49,13 @@ await call("ccw_list_backups", {}, 200);
 await call("ccw_plc_discover", { timeoutMs: 1500 }, 300);
 const vaultDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccw-smoke-vault-"));
 await call("ccw_export_vault", { dir: vaultDir }, 300);
+fs.writeFileSync(path.join(os.tmpdir(), "ccw-smoke-doc.md"), "# Purge\n\nThe purge timer CFG_Purge_Duration must run before ignition.\n");
+await call("ccw_kb_ingest", { dir: vaultDir, path: path.join(os.tmpdir(), "ccw-smoke-doc.md"), kind: "spec" }, 200);
+await call("ccw_kb_search", { dir: vaultDir, query: "purge before ignition", limit: 2 }, 300);
+await call("ccw_kb_list", { dir: vaultDir }, 200);
+const entry = await call("ccw_log_add", { dir: vaultDir, title: "Smoke test entry", kind: "diagnosis", summary: "Smoke test.", related: ["Main", "CFG_Purge_Duration"] }, 200);
+await call("ccw_log_list", { dir: vaultDir, related: "Main" }, 200);
+await call("ccw_log_update", { dir: vaultDir, page: JSON.parse(entry).page, status: "resolved", followUp: "done" }, 200);
 fs.rmSync(vaultDir, { recursive: true, force: true });
 
 if (bridgeSln) {

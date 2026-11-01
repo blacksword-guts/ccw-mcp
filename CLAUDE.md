@@ -53,6 +53,11 @@ MCP tools (all take optional `solution`, default env `CCW_SOLUTION`):
 | `ccw_import_pou {file, replace}` / `ccw_delete_pou {pou}` | native XML import / delete |
 | `ccw_hmi_info {raw}` | PanelView tags -> PLC addresses, flags missing PLC variables |
 | `ccw_backup` / `ccw_list_backups` | snapshot / list snapshots (`%LOCALAPPDATA%\ccw-mcp\backups`) |
+| `ccw_kb_ingest {path, title, kind}` | file or folder (PDF/MD/TXT/CSV/HTML) -> `Sources/<title>.md` in the vault; PDF = one `## Page N` per page; original copied to `Sources/_raw/<sha8>-name`; re-ingest keeps notes |
+| `ccw_kb_search {query, scope, limit}` | BM25 over vault sections (scope all/sources/log/project); returns `cite` like `[[Manual#Page 59]]` + snippet - answer from snippets and cite |
+| `ccw_kb_list` | knowledge-base documents |
+| `ccw_log_add {title, kind, summary, details, related, author, status}` | logbook entry in `Log/` (kinds: diagnosis, change, commissioning, maintenance, incident, note); diagnosis/incident start `open` |
+| `ccw_log_list {related, kind, status, since}` / `ccw_log_update {page, status, followUp}` | query entries / close or append follow-up |
 | `ccw_export_vault {dir, includeHmi}` | Obsidian vault of linked Markdown (default `<solution dir>/<Name>_Vault`, git-ignored). Generated block per page between `ccw-mcp:generated` markers; text below the end marker = user notes, kept on regenerate. Pages without markers are never overwritten; removed items are reported as `stale`, never deleted. `Index.md` lists findings |
 | `ccw_ccw_status` / `ccw_open_in_ccw` | CCW running / solution locked; open GUI (build, download, online) |
 | `ccw_plc_discover` / `ccw_plc_identity` | find EtherNet/IP devices / identity of one |
@@ -74,6 +79,9 @@ Same logic as "## Key Commands"
 - C# bridge must stay C# 5 (no `?.`, `$""`, `nameof`) - it is compiled by the .NET Framework csc.exe.
 - PLC tag naming in this project: `PREFIX_Subsystem_Descriptor` with `DI_ DO_ AI_ AO_ VAR_ CFG_`.
 - After adding a tool: update `HELP` in `src/index.mjs`, the table above, the root `README.md` tool tables, `SKILLS/ccw-mcp-usage`, `test/smoke.mjs`, and `CHANGELOG.md` (see `CONTRIBUTING.md`).
+- Vault: export owns `POUs/ Tags/ IO/ Locals/ HMI/` + root overview pages (generated block between markers); `Sources/` belongs to the KB (generated block, notes kept); `Log/` entries are records - written once by `addEntry`, only changed via `updateEntry`, never regenerated. All writes go through `writePage` (vault.mjs) except log entries.
+- Every `writeOp` edit is auto-logged as a `change` entry when `<Solution>_Vault/` exists (`log:false` to skip). Log a diagnosis with `ccw_log_add` only after the user agrees to record it.
+- Answer knowledge questions with `ccw_kb_search` and cite the returned `cite` links; say when the KB has nothing relevant instead of guessing.
 - Never commit PLC/HMI project files, `CcwBridge.exe` or `CcwBridge.exe.config` (copy of Rockwell's config) - `.gitignore` covers them; check `git status` before committing.
 - Commits: short imperative subject; end with the Co-Authored-By trailer.
 
@@ -104,6 +112,11 @@ You figure them out, once you figure them out. Write down under this header, wha
 12. `LogicalValues.csv` is a snapshot from the last upload, not live data.
 13. Project files mix casing (`Main.stf` vs `MAIN.txt`) - always look files up case-insensitively (`findPouFile`).
 14. **The `ccw` MCP server can disconnect mid-session** (its tools vanish). Workaround: a Node script that imports `ccw-mcp/src/*.mjs` directly - `backupSolution(parseSolution(resolveSolution(sln)), reason)` then `runBridge("<cmd>", sln, args)` (keeps the staging + CCW lock check from gotcha 0/3); read back with `openDb(controllerProject(sol).dbPath)`. Never call `CcwBridge.exe` directly instead.
+15. **pdf.js v6: `destroy()` is on the loading task, not the document** (`getDocument(...).destroy()`); calling `doc.destroy()` throws. `pdfjs-dist` is pinned to an exact version (6.4.299) - bump deliberately and rerun `npm test` (the KB test builds a real PDF).
+16. **Scanned PDFs have no text layer.** `ccw_kb_ingest` then writes a warning callout on the source page; OCR the file first (no OCR built in).
+17. **Zod strips unknown tool arguments.** A new per-call option (e.g. `log`) must be declared on every tool's schema or the handler never sees it.
+18. **Vaults made before the HMI cache** (`<vault>/.ccw-mcp/hmi-tags.json`) report all HMI pages as `stale` on a plain export. Run `ccw_export_vault {includeHmi:true}` once; later exports reuse the cache.
+19. **KB search is keyword-based (BM25), not semantic.** Rephrase with the words a manual would use (e.g. "privilege violation" rather than "access denied") if the first query misses.
 
 
 

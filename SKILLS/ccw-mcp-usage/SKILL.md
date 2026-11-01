@@ -41,6 +41,17 @@ with a page per POU (rungs with `[[links]]`), tag, I/O point, local and HMI tag.
 raising with the user: unused tags, HMI tags no logic reads (e.g. a dead HMI button), tags written by several
 POUs, HMI bindings to missing variables. Users add notes below the end marker on any page; regenerating keeps them.
 
+**Knowledge questions** ("what does CIP error 0x0F mean?", "what's the purge time spec?"):
+`ccw_kb_search {query}` first; answer only from the returned snippets and cite each claim with the hit's `cite`
+(e.g. `[[RSLinx Classic Getting Results Guide#Page 59]]`). If nothing relevant comes back, say so, retry with
+manual-style wording, and offer to ingest the right document with `ccw_kb_ingest {path, kind}`.
+
+**Logbook:** after a diagnosis is confirmed, offer to record it - `ccw_log_add {kind:"diagnosis", title, summary,
+details, related:[tags, POUs, HMI tags]}` (starts `open`). When fixed, `ccw_log_update {page, status:"resolved",
+followUp}`. Edits made through the server are logged automatically as `change` entries. Check history with
+`ccw_log_list {related}` before diagnosing a recurring fault. Run `ccw_export_vault` afterwards so related pages
+show their Logbook section.
+
 **HMI:** `ccw_hmi_info` lists every PanelView tag, its PLC address, and whether that PLC variable exists
 (`plcVariableExists: false` = broken HMI binding).
 

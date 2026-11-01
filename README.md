@@ -18,6 +18,8 @@ write **live tags** on a running controller over EtherNet/IP.
 | **Edit the project** | create/delete variables, data types, defines; create/replace/delete POUs from Structured Text or ladder text; export POUs to XML; change controller settings (IP, serial, startup…) | .NET bridge over CCW's own Automation Interface | ~20 s per call; automatic backup first |
 | **HMI** | list every PanelView tag and the PLC address it reads, flag bindings to missing PLC variables | Automation Interface, on a throwaway copy | ~35 s |
 | **Documentation** | generate an [Obsidian](https://obsidian.md) vault: every POU, tag, I/O point and HMI tag as a linked page, browsable in Graph view, with your own notes kept across regenerations | builds Markdown from the readers above | ~1 s (~25 s with HMI) |
+| **Knowledge base** | ingest PDF manuals, specs, sign-off sheets and notes into the vault; ask questions and get answers cited to the exact page (`[[Manual#Page 212]]`) | PDF text extraction (pdf.js) + local BM25 search; documents that mention project tags link to them | ~0.5 s for a 65-page PDF |
+| **Logbook** | record diagnoses, changes, commissioning steps and maintenance as notes linked to the tags/POUs involved; every edit made through the server is logged automatically | Markdown notes in `Log/`, back-linked from every related page | instant |
 | **Live controller** | discover devices, controller identity, list/read global tags (with sampling), write a tag (explicit confirmation required) | built-in EtherNet/IP + CIP client | milliseconds |
 
 Not possible through CCW's API: **build, download/upload, going online, forcing**. `ccw_open_in_ccw`
@@ -122,6 +124,20 @@ Run `ccw_help` for the live list.
 | Tool | Description |
 |---|---|
 | `ccw_export_vault` | writes the project as linked Markdown: one page per POU, tag, I/O point, local and HMI tag, plus Index / Programs / Tags / IO Map pages and findings (unused tags, HMI buttons no logic reads, tags written by several POUs, broken HMI bindings). Re-running keeps your notes on each page. |
+| `ccw_kb_ingest` | add a file or folder (PDF, Markdown, text, CSV, HTML) as `Sources/<title>.md`; PDFs get one section per page; the original is kept untouched |
+| `ccw_kb_search` | BM25 search over sources, logbook and project pages; returns ranked snippets with `[[Page#Section]]` citations |
+| `ccw_kb_list` | documents in the knowledge base |
+| `ccw_log_add` | logbook entry: diagnosis, change, commissioning, maintenance, incident or note, linked to related tags/POUs |
+| `ccw_log_list` / `ccw_log_update` | filter entries (related item, kind, status, date); close an entry or append a follow-up |
+
+Vault layout:
+```
+<Solution>_Vault/
+  Index.md  Programs.md  Tags.md  IO Map.md  HMI Tags.md  Log.md     generated overviews + findings
+  POUs/ Tags/ IO/ Locals/ HMI/                                         generated from the project
+  Sources/   (+ Sources/_raw/ untouched originals)                     knowledge base
+  Log/       YYYY-MM-DD HHMM <title>.md                                logbook records (never regenerated)
+```
 </details>
 
 <details>

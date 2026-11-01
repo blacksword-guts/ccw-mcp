@@ -7,6 +7,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - `ccw_export_vault`: exports the controller project as an Obsidian vault of linked Markdown (POUs with
   linked rungs, tags, I/O, locals, HMI tags, maps of content, findings). Regeneration keeps user notes,
   never overwrites hand-written pages, and reports stale pages instead of deleting them.
+- Knowledge base: `ccw_kb_ingest` (PDF text per page via pdf.js, Markdown, text, CSV, HTML; originals kept),
+  `ccw_kb_search` (local BM25 with `[[Page#Section]]` citations), `ccw_kb_list`. Documents that mention project
+  tags/POUs link to them.
+- Logbook: `ccw_log_add`, `ccw_log_list`, `ccw_log_update`; generated `Log.md` index and a Logbook section on
+  every related page. Every project edit made through the server is logged automatically (`log: false` to skip).
+- `ccw_export_vault` caches the last HMI read so plain exports keep HMI pages.
 
 ### Changed
 - Minimum Node.js is now 22 (Node 20 is end-of-life); CI tests Node 22 and 24 using `actions/checkout@v7` and `actions/setup-node@v7`.
