@@ -1,0 +1,50 @@
+---
+name: ccw-mcp-usage
+description: How to use the ccw-mcp MCP server to inspect, edit and monitor a Rockwell Connected Components Workbench (CCW) Micro800 + PanelView 800 solution. Use whenever a task involves CCW, Micro800/Micro850 ladder logic, PLC variables/tags, the FC_Washer/dryer project, or reading/writing live PLC values.
+---
+
+# Using ccw-mcp
+
+The server lives in `ccw-mcp/` and is registered in `.mcp.json` as `ccw`. Every tool takes an optional
+`solution` (path to a `.ccwsln` or its folder); the default comes from env `CCW_SOLUTION`.
+Run `ccw_help` for the live list.
+
+## Three tiers - pick the cheapest that answers the question
+
+| Tier | Tools | Speed | Needs |
+|---|---|---|---|
+| Offline file readers | `ccw_solution_info`, `ccw_list_pous`, `ccw_read_pou`, `ccw_list_variables`, `ccw_get_variable`, `ccw_cross_reference`, `ccw_io_map`, `ccw_list_data_types`, `ccw_block_info`, `ccw_logical_values`, `ccw_datalog_config` | ms | nothing (works while CCW is open) |
+| Automation Interface bridge | `ccw_get_config`, `ccw_set_config`, `ccw_create_variable`, `ccw_delete_variable`, `ccw_create_data_type`, `ccw_create_define`, `ccw_export_pou`, `ccw_write_pou`, `ccw_import_pou`, `ccw_delete_pou`, `ccw_hmi_info` | ~20 s per call (~35 s for HMI) | CCW installed; solution **closed** in CCW |
+| Live controller (EtherNet/IP) | `ccw_plc_discover`, `ccw_plc_identity`, `ccw_plc_list_tags`, `ccw_plc_read`, `ccw_plc_write` | ms | PLC reachable on TCP 44818 |
+
+## Typical workflows
+
+**Understand logic:** `ccw_list_pous` -> `ccw_read_pou {pou}` (rungs as neutral text) ->
+`ccw_cross_reference {name}` for every reader/writer of a tag. `ccw_get_variable` resolves I/O aliases
+(e.g. `DO_Bay1_VFD_Run` -> `_IO_EM_DO_04`, `%QX0.0.4`).
+
+**Add / change logic:**
+1. `ccw_ccw_status` - make sure CCW does not have the solution open (bridge calls fail on the lock).
+2. Read the existing POU (`ccw_read_pou format=raw` or `ccw_export_pou`).
+3. `ccw_write_pou` with `language: "ST"` (plain IEC statements) or `"LD"` (`.stf` ladder text - see skill
+   `ccw-ladder-format`), `variables` for locals/FB params, `replace: true` to overwrite.
+4. Re-read with `ccw_read_pou` to confirm, then tell the user to open in CCW (`ccw_open_in_ccw`) and **Build**.
+   Build/download/online are not available headlessly.
+Every bridge write makes a backup first (see `ccw_list_backups`).
+
+**Controller settings:** `ccw_get_config {section}` then `ccw_set_config {section, values}` with the
+exact property names returned (e.g. `tcpip` -> `IpAddress`, `EnableDHCP`). Changes are to the project; the
+user must download.
+
+**HMI:** `ccw_hmi_info` lists every PanelView tag, its PLC address, and whether that PLC variable exists
+(`plcVariableExists: false` = broken HMI binding).
+
+**Live values:** `ccw_plc_read {tags:[...], samples, intervalMs}`. Only *global* variables are
+reachable. `ccw_plc_write` moves real equipment - ask the user for the exact tag and value first and pass
+`confirm: true` only after they say yes, every time.
+
+## Rules of thumb
+- Prefer offline tools; they are instant and safe.
+- Names are case-insensitive in CCW; the DB keeps the declared casing.
+- `ccw_logical_values` is a stale snapshot from the last upload, not live data.
+- Tag naming convention in this project: `PREFIX_Subsystem_Descriptor` with `DI_ DO_ AI_ AO_ VAR_ CFG_`.

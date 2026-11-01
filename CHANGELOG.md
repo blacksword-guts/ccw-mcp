@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-01
+### Added
+- MCP server `ccw-mcp` with 32 tools in four groups: offline project reading, project editing through the
+  CCW Automation Interface, PanelView HMI inspection, and live EtherNet/IP tag access.
+- `.stf` ladder parser with neutral-text rendering and cross-referencing.
+- Reader for the ISaGRAF project database (`PrjLibrary.accdb`): POUs, variables, I/O map, data types, block signatures.
+- `CcwBridge.exe` (.NET 4.8, x86) with `export-pou` / `import-pou`, working around CCW's empty-POU import bug.
+- EtherNet/IP + CIP client: discovery, identity, list/read/write tags (writes require `confirm: true`).
+- Automatic backup before every project edit; refusal while CCW has the solution open.
+- Skills for Claude: tool usage, ladder format, CCW internals, Micro800 CIP.
+
+### Fixed
+- The bridge no longer opens the real solution: CCW's API rewrote the PanelView `.cha` at the absolute path in
+  `Library.pvc`. Controller edits now use a staged controller-only solution; HMI reads use a throwaway copy.

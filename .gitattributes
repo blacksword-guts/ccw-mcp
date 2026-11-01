@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.cs  text eol=crlf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.stf text eol=crlf
+*.accdb binary
+*.cha   binary
+*.exe   binary
+*.dll   binary

@@ -1,0 +1,26 @@
+{
+  "name": "ccw-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for Rockwell Connected Components Workbench (CCW): read/edit Micro800 projects, PanelView 800 HMI data, and live EtherNet/IP tags.",
+  "type": "module",
+  "main": "src/index.mjs",
+  "bin": { "ccw-mcp": "src/index.mjs" },
+  "files": ["src", "bridge/CcwBridge.cs", "bridge/build.ps1", "README.md"],
+  "engines": { "node": ">=20" },
+  "os": ["win32", "linux", "darwin"],
+  "scripts": {
+    "start": "node src/index.mjs",
+    "build:bridge": "powershell -NoProfile -ExecutionPolicy Bypass -File bridge/build.ps1",
+    "check": "node --check src/index.mjs && node --check src/solution.mjs && node --check src/projectdb.mjs && node --check src/ladder.mjs && node --check src/cip.mjs && node --check src/bridge.mjs",
+    "test": "npm run check && node test/ladder.test.mjs && node test/cip.test.mjs",
+    "test:smoke": "node test/smoke.mjs"
+  },
+  "keywords": ["mcp", "model-context-protocol", "claude", "plc", "rockwell", "allen-bradley", "ccw", "micro800", "micro850", "panelview", "ethernet-ip", "cip", "ladder-logic"],
+  "license": "MIT",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "mdb-reader": "^3.2.0",
+    "zod": "^4.6.7"
+  }
+}

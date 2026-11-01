@@ -1,0 +1,66 @@
+// Smoke test: starts the server over stdio and calls the read-only tools against a solution.
+// Usage: node test/smoke.mjs [path\to\solution.ccwsln] [--bridge <copy-of-solution.ccwsln>]
+// --bridge runs the (slow, writing) Automation Interface tools - point it at a COPY of the project.
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const bi = args.indexOf("--bridge");
+const bridgeSln = bi >= 0 ? args.splice(bi, 2)[1] : null;
+const sln = args[0] || process.env.CCW_SOLUTION || path.resolve(here, "..", "..", "FC_Washer.ccwsln");
+
+const client = new Client({ name: "smoke", version: "1" });
+await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(here, "..", "src", "index.mjs")], env: { ...process.env, CCW_SOLUTION: sln } }));
+
+let failures = 0;
+async function call(name, a = {}, show = 400) {
+  const t0 = Date.now();
+  // Bridge tools take ~20-35 s; the SDK client's default request timeout is 60 s.
+  const r = await client.callTool({ name, arguments: a }, undefined, { timeout: 10 * 60 * 1000 });
+  const text = r.content?.[0]?.text ?? "";
+  console.log(`${r.isError ? "FAIL" : "ok  "} ${name} (${Date.now() - t0} ms) ${text.slice(0, show).replace(/\n/g, "\n      ")}${text.length > show ? " ..." : ""}`);
+  if (r.isError) failures++;
+  return text;
+}
+
+const tools = await client.listTools();
+console.log(`${tools.tools.length} tools: ${tools.tools.map((t) => t.name).join(", ")}`);
+await call("ccw_help", {}, 120);
+await call("ccw_solution_info");
+await call("ccw_list_pous", {}, 200);
+await call("ccw_read_pou", { pou: "BayControlModule" }, 900);
+await call("ccw_read_pou", { pou: "Main", format: "compiled" }, 200);
+await call("ccw_list_variables", { scope: "global", filter: "^VAR_HMI", limit: 3 });
+await call("ccw_get_variable", { name: "DO_Bay1_VFD_Run" }, 700);
+await call("ccw_cross_reference", { name: "G_SYSTEM_MODE" }, 300);
+await call("ccw_io_map", { usedOnly: true }, 300);
+await call("ccw_list_data_types", {}, 300);
+await call("ccw_block_info", { name: "TON" }, 300);
+await call("ccw_block_info", { name: "BayControlModule" }, 300);
+await call("ccw_logical_values", { filter: "Bay1" }, 300);
+await call("ccw_datalog_config", {}, 300);
+await call("ccw_ccw_status");
+await call("ccw_list_backups", {}, 200);
+await call("ccw_plc_discover", { timeoutMs: 1500 }, 300);
+
+if (bridgeSln) {
+  const s = { solution: bridgeSln };
+  await call("ccw_get_config", { ...s, section: "tcpip" });
+  await call("ccw_create_variable", { ...s, name: "MCP_Smoke_Global", type: "DINT", backup: false });
+  await call("ccw_write_pou", { ...s, name: "MCP_Smoke_ST", body: "Count := Count + 1;\nIF Count > 10 THEN Count := 0; END_IF;", variables: [{ name: "Count", type: "INT" }], replace: true, backup: false });
+  await call("ccw_read_pou", { ...s, pou: "MCP_Smoke_ST" });
+  await call("ccw_write_pou", { ...s, name: "MCP_Smoke_LD", language: "LD", replace: true, backup: false, variables: [{ name: "Run", type: "BOOL" }, { name: "Motor", type: "BOOL" }],
+    body: "(*Seal-in*)\r\n\r\nSOR  [0,1] (**) (**)  XIC  [1,0] (*Run*) (**)  OTE  [2,0] (*Motor*) (**)\r\nEOR [3,0]\r\n" });
+  await call("ccw_read_pou", { ...s, pou: "MCP_Smoke_LD" });
+  await call("ccw_hmi_info", s, 600);
+  await call("ccw_delete_pou", { ...s, pou: "MCP_Smoke_ST", backup: false });
+  await call("ccw_delete_pou", { ...s, pou: "MCP_Smoke_LD", backup: false });
+  await call("ccw_delete_variable", { ...s, name: "MCP_Smoke_Global", backup: false });
+}
+
+await client.close();
+console.log(failures ? `\n${failures} FAILURE(S)` : "\nall ok");
+process.exit(failures ? 1 : 0);

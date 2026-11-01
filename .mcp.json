@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ccw": {
+      "command": "node",
+      "args": ["ccw-mcp/src/index.mjs"]
+    }
+  }
+}

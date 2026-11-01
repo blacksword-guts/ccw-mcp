@@ -1,0 +1,177 @@
+# ccw-mcp — Claude ⇄ Connected Components Workbench
+
+An [MCP](https://modelcontextprotocol.io) server that lets Claude (or any MCP client) work with
+**Rockwell Automation Connected Components Workbench (CCW)** solutions: read and edit **Micro800**
+controller logic, variables, I/O and configuration, inspect **PanelView 800** HMI tag bindings, and read or
+write **live tags** on a running controller over EtherNet/IP.
+
+> Independent project. Not affiliated with or endorsed by Rockwell Automation. "Connected Components
+> Workbench", "Micro800", "PanelView" and "Allen-Bradley" are trademarks of Rockwell Automation, Inc.
+
+---
+
+## Features
+
+| Area | What you can do | How it works | Speed |
+|---|---|---|---|
+| **Read the project** | list programs/FBs, read ladder rungs as text, list variables, cross-reference any tag, I/O map, data types, block signatures, datalog sets | parses the project database (`PrjLibrary.accdb`) and POU source (`.stf`) directly | milliseconds; works while CCW is open |
+| **Edit the project** | create/delete variables, data types, defines; create/replace/delete POUs from Structured Text or ladder text; export POUs to XML; change controller settings (IP, serial, startup…) | .NET bridge over CCW's own Automation Interface | ~20 s per call; automatic backup first |
+| **HMI** | list every PanelView tag and the PLC address it reads, flag bindings to missing PLC variables | Automation Interface, on a throwaway copy | ~35 s |
+| **Live controller** | discover devices, controller identity, list/read global tags (with sampling), write a tag (explicit confirmation required) | built-in EtherNet/IP + CIP client | milliseconds |
+
+Not possible through CCW's API: **build, download/upload, going online, forcing**. `ccw_open_in_ccw`
+launches CCW on the solution for those steps.
+
+## Requirements
+
+- Windows 10/11 with **CCW 22** installed (default `C:\Program Files (x86)\Rockwell Automation\CCW`)
+- **Node.js 20+**
+- .NET Framework 4.8 (ships with Windows) — only needed for the edit/HMI tools
+- For live tools: network access to the controller on TCP/UDP 44818
+
+The read-only and live tools also run on Linux/macOS (they don't need CCW); the edit tools need Windows + CCW.
+
+## Quick start
+
+```powershell
+git clone <this repo> MCP_CCW
+cd MCP_CCW\ccw-mcp
+npm install
+npm run build:bridge     # compiles bridge\CcwBridge.exe against your installed CCW
+npm test                 # unit tests (no CCW project needed)
+```
+
+Put your CCW solution next to `ccw-mcp/` (the repo root ignores `*.ccwsln`, `Controller/`, `PVc Project/`),
+or point the server at it with `CCW_SOLUTION`.
+
+### Use it from Claude Code
+The repo ships a `.mcp.json`, so opening the folder in Claude Code offers the `ccw` server automatically:
+
+```json
+{ "mcpServers": { "ccw": { "command": "node", "args": ["ccw-mcp/src/index.mjs"] } } }
+```
+
+Then just ask, e.g. *"Explain the Main program rung by rung"*, *"Where is G_SYSTEM_MODE written?"*,
+*"Add a global REAL CFG_Max_Temp with initial value 180"*.
+
+Edit calls take ~20 s; if your client cuts them off, raise its tool timeout
+(Claude Code: `MCP_TOOL_TIMEOUT=600000`).
+
+### Other MCP clients
+```json
+{
+  "mcpServers": {
+    "ccw": {
+      "command": "node",
+      "args": ["C:\\path\\to\\MCP_CCW\\ccw-mcp\\src\\index.mjs"],
+      "env": { "CCW_SOLUTION": "C:\\path\\to\\MySolution.ccwsln" }
+    }
+  }
+}
+```
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CCW_SOLUTION` | the single `.ccwsln` in the working directory or next to `ccw-mcp/` | default solution for every tool (each tool also takes a `solution` argument) |
+| `CCW_INSTALL_DIR` | `C:\Program Files (x86)\Rockwell Automation\CCW` | CCW install location |
+| `CCW_MCP_DATA_DIR` | `%LOCALAPPDATA%\ccw-mcp` | backups, staged solutions, scratch files |
+
+## Tools
+
+Run `ccw_help` for the live list.
+
+<details>
+<summary><b>Project — read (offline)</b></summary>
+
+| Tool | Description |
+|---|---|
+| `ccw_solution_info` | projects, controller catalog/firmware, connection path/IP, HMI file |
+| `ccw_list_pous` | programs / function blocks / functions with language and order |
+| `ccw_read_pou` | `rungs` (neutral ladder text), `json`, `raw` `.stf`, or `compiled` ST |
+| `ccw_list_variables` | filter by scope, POU, kind (variable / io / fb_instance), regex |
+| `ccw_get_variable` | one variable (or I/O alias) plus every usage |
+| `ccw_cross_reference` | every rung/line that reads or writes a name |
+| `ccw_io_map` | `%IX/%QX/%IW/%QW` points with alias and comment |
+| `ccw_list_data_types` | user arrays/structures (optionally library types) |
+| `ccw_block_info` | parameters of TON, SCALER, user FBs…; no name lists library blocks |
+| `ccw_logical_values` | values captured at the last upload (not live) |
+| `ccw_datalog_config` | datalog sets |
+</details>
+
+<details>
+<summary><b>Project — edit (Automation Interface, backs up first)</b></summary>
+
+| Tool | Description |
+|---|---|
+| `ccw_get_config` / `ccw_set_config` | controller settings: general, tcpip, ethernet, startup, serial, usb, memoryCard, modbusTcpServer, … |
+| `ccw_create_variable` / `ccw_delete_variable` | global or POU-local variables |
+| `ccw_create_data_type` / `ccw_create_define` | structures, arrays, defines |
+| `ccw_export_pou` / `ccw_import_pou` | POU ⇄ CCW native XML |
+| `ccw_write_pou` | create or replace a POU from ST or ladder (`.stf`) text |
+| `ccw_delete_pou` | remove a POU |
+| `ccw_hmi_info` | PanelView tags → PLC addresses, missing-variable check |
+| `ccw_backup` / `ccw_list_backups` | snapshot / list snapshots |
+</details>
+
+<details>
+<summary><b>CCW application & live controller</b></summary>
+
+| Tool | Description |
+|---|---|
+| `ccw_ccw_status` | is CCW running, is the solution locked |
+| `ccw_open_in_ccw` | launch CCW on the solution |
+| `ccw_plc_discover` | EtherNet/IP ListIdentity broadcast on all adapters |
+| `ccw_plc_identity` | vendor, product, firmware, serial |
+| `ccw_plc_list_tags` | global variables exposed over CIP |
+| `ccw_plc_read` | read tags, optionally sampled at an interval |
+| `ccw_plc_write` | write a tag — requires `confirm: true` |
+</details>
+
+## Safety
+
+- **Live writes move real equipment.** `ccw_plc_write` refuses without `confirm: true`; agents are instructed
+  to get explicit approval for each exact tag and value. See [SECURITY.md](SECURITY.md).
+- **Project edits are backed up** to `%LOCALAPPDATA%\ccw-mcp\backups\<solution>\` before every change.
+- **Close the solution in CCW before editing.** The server checks CCW's lock and refuses otherwise.
+- The bridge never opens your real solution: controller edits use a staged controller-only solution, HMI
+  reads use a throwaway copy (CCW's API rewrites PanelView files on open — see
+  [docs](SKILLS/ccw-project-internals/SKILL.md)).
+
+## Architecture
+
+```
+MCP client ──stdio──► ccw-mcp/src/index.mjs
+                       ├─ solution.mjs   .ccwsln / .acfproj / Library.pvc
+                       ├─ projectdb.mjs  PrjLibrary.accdb (ISaGRAF 5 DB) via mdb-reader
+                       ├─ ladder.mjs     .stf ladder parser + cross-reference
+                       ├─ cip.mjs        EtherNet/IP + CIP client ──TCP 44818──► Micro800
+                       └─ bridge.mjs ──► bridge/CcwBridge.exe (.NET 4.8, x86)
+                                           └─ RA.CCW.AutomationInterface (installed with CCW)
+```
+
+## Repository layout
+
+```
+ccw-mcp/        the MCP server (src/, bridge/, test/)
+SKILLS/         Claude skills: tool usage, ladder format, CCW internals, Micro800 CIP
+CLAUDE.md       working notes for Claude Code: commands, conventions, gotchas
+```
+
+## Development
+
+```powershell
+cd ccw-mcp
+npm test                                          # syntax check + unit tests
+npm run test:smoke                                # all read tools against your solution
+node test/smoke.mjs --bridge C:\tmp\X\X.ccwsln    # also the edit tools - ONLY on a copy, in a folder named like the solution
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Hard-won quirks of CCW's API are documented in
+[SKILLS/ccw-project-internals](SKILLS/ccw-project-internals/SKILL.md) and the *Gotchas* section of
+[CLAUDE.md](CLAUDE.md).
+
+## License
+
+[MIT](LICENSE)

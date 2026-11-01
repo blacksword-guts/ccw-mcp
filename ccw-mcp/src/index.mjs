@@ -1,0 +1,448 @@
+#!/usr/bin/env node
+// ccw-mcp: MCP server for Rockwell Connected Components Workbench (CCW) / Micro800.
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { resolveSolution, parseSolution, controllerProject, resourceDir, findPouFile, readText, xmlTag } from "./solution.mjs";
+import { openDb } from "./projectdb.mjs";
+import { parseStf, rungToText, references } from "./ladder.mjs";
+import { runBridge, backupSolution, listBackups, ccwProcesses, DATA_DIR } from "./bridge.mjs";
+import { withSession, discover } from "./cip.mjs";
+
+const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
+
+const server = new McpServer({ name: "ccw-mcp", version: "1.0.0" });
+
+// ---------- shared helpers ----------
+function ctx(solution) {
+  const slnPath = resolveSolution(solution);
+  const sol = parseSolution(slnPath);
+  const ctrl = controllerProject(sol);
+  const db = openDb(ctrl.dbPath);
+  const resDir = resourceDir(ctrl, db.configuration ?? "Micro850", db.resource?.name ?? "Micro850");
+  return { sol, ctrl, db, resDir };
+}
+
+const ok = (data) => ({ content: [{ type: "text", text: typeof data === "string" ? data : JSON.stringify(data, null, 2) }] });
+const fail = (e) => ({ isError: true, content: [{ type: "text", text: `Error: ${e?.message ?? e}` }] });
+
+function tool(name, description, shape, handler) {
+  server.registerTool(name, { description, inputSchema: shape }, async (args) => {
+    try { return ok(await handler(args ?? {})); } catch (e) { return fail(e); }
+  });
+}
+
+const solutionArg = { solution: z.string().optional().describe("Path to the .ccwsln (or its folder). Defaults to env CCW_SOLUTION.") };
+const plcArg = {
+  ip: z.string().optional().describe("Controller IP. Defaults to the IP in the project's DevicePref.xml connection path."),
+  solution: solutionArg.solution,
+};
+
+function readPou(c, pou) {
+  const meta = c.db.pous.find((p) => p.name.toLowerCase() === pou.toLowerCase());
+  if (!meta) throw new Error(`POU not found: ${pou}. Known: ${c.db.pous.map((p) => p.name).join(", ")}`);
+  const file = findPouFile(c.resDir, meta.name, ".stf");
+  if (!file) throw new Error(`Source file ${meta.name}.stf not found in ${c.resDir}`);
+  return { meta, file, text: fs.readFileSync(file, "latin1") };
+}
+
+function defaultIp(c) {
+  const f = path.join(c.ctrl.camDir, "DevicePref.xml");
+  if (!fs.existsSync(f)) return null;
+  const p = xmlTag(readText(f), "Micro800ConnectionPath") || "";
+  return (p.match(/(\d{1,3}(?:\.\d{1,3}){3})\s*$/) || [])[1] || null;
+}
+
+function plcIp(args) {
+  if (args.ip) return args.ip;
+  const ip = defaultIp(ctx(args.solution));
+  if (!ip) throw new Error("No IP given and none found in DevicePref.xml");
+  return ip;
+}
+
+async function writeOp(args, reason, fn) {
+  const c = ctx(args.solution);
+  const backup = args.backup === false ? null : backupSolution(c.sol, reason);
+  const result = await fn(c);
+  return { result, backup, note: "Saved to disk. If the solution is open in CCW, reopen it to see the change; then Build in CCW." };
+}
+
+function xmlEsc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+
+/** Builds CCW-native POU XML (same schema export-pou produces). */
+function pouXml({ name, kind, language, variables = [], body, comment }) {
+  const kw = { program: "PROGRAM", function_block: "FUNCTION_BLOCK", function: "FUNCTION" }[kind];
+  const kindEl = { program: "<Program />", function_block: '<FunctionBlock IdentifierNb="0" Keyword="" InitInstance="false" SymbMonExtraBytes="128" />', function: "<Function />" }[kind];
+  const varXml = variables.map((v) => {
+    const dir = v.direction ?? "Var";
+    const map = { Var: ["Var", "ReadWrite", "Local"], VarInput: ["VarInput", "Read", "Input"], VarOutput: ["VarOutput", "Write", "Output"] }[dir];
+    if (!map) throw new Error(`variable ${v.name}: direction must be Var, VarInput or VarOutput`);
+    return `    <Variable Name="${xmlEsc(v.name)}" Comment="${xmlEsc(v.comment)}" Address="" Alias="" StringSize="${v.stringSize ?? 0}" DataType="${xmlEsc(v.type)}" InitialValue="${xmlEsc(v.initialValue)}" Modifier="${v.retain ? "Retain" : "NonRetain"}" Kind="${map[0]}" AccessRights="${map[1]}" Direction="${map[2]}" CommentFields="" Attributes="0" />`;
+  }).join("\n");
+  let src = String(body).replace(/\r?\n/g, "\r\n");
+  if (!new RegExp(`^\\s*${kw}\\b`).test(src)) src = `${kw} ${name}\r\n${src}\r\nEND_${kw}`;
+  if (src.includes("]]>")) throw new Error("body may not contain ']]>'");
+  return `<?xml version="1.0" encoding="utf-8"?>
+<Pou FileVersion="200.00.006" Name="${xmlEsc(name)}" Comment="${xmlEsc(comment)}" SingleTextLine="" Language="${language}" Localization="Prj" GenDebugInfo="false" UseResPassword="true" GenerateSymbMon="true" Is1499="false" CustomFbd="0" GroupName="(User defined)">
+  ${kindEl}
+  <LocalVars>
+${varXml}
+  </LocalVars>
+  <PouBody><![CDATA[${src}]]></PouBody>
+</Pou>
+`;
+}
+
+function scratchFile(name) {
+  const d = path.join(DATA_DIR, "work");
+  fs.mkdirSync(d, { recursive: true });
+  return path.join(d, name);
+}
+
+// ---------- help ----------
+const HELP = `ccw-mcp tools (all accept optional "solution"; default env CCW_SOLUTION)
+PROJECT (offline, fast - reads files directly)
+  ccw_solution_info      solution/projects, controller catalog+firmware, PLC connection path, HMI file
+  ccw_list_pous          programs / function blocks with language
+  ccw_read_pou           ladder rungs as neutral text (format=rungs|json|raw|compiled)
+  ccw_list_variables     globals/locals/IO/FB instances (filter by scope, pou, kind, regex)
+  ccw_get_variable       one variable + every place it is used
+  ccw_cross_reference    where a variable/alias is read or written across all POUs
+  ccw_io_map             physical I/O points (%IX/%QX/%IW/%QW) with aliases and comments
+  ccw_list_data_types    user arrays/structures (and optionally library types)
+  ccw_block_info         signature of a library or user function block (e.g. TON, SCALER)
+  ccw_logical_values     last-uploaded variable values (LogicalValues.csv)
+  ccw_datalog_config     datalog sets (DlgCfg.xml)
+PROJECT EDITS (via CCW Automation Interface bridge; ~20 s each; auto-backup first; CCW must not have the solution open)
+  ccw_get_config / ccw_set_config      controller settings (tcpip, serial, startup, memoryCard, ...)
+  ccw_create_variable / ccw_delete_variable
+  ccw_create_data_type                 structure or array type
+  ccw_create_define                    #define-style constant
+  ccw_export_pou                       POU -> CCW native XML
+  ccw_write_pou                        create/replace a POU from ST or LD source text
+  ccw_import_pou                       import a native POU XML file
+  ccw_delete_pou
+  ccw_hmi_info                         PanelView 800 app: comms, HMI tags -> PLC addresses, screens
+  ccw_backup / ccw_list_backups
+CCW APP
+  ccw_ccw_status / ccw_open_in_ccw     is CCW running / is the solution locked; launch CCW on the solution
+LIVE CONTROLLER (EtherNet/IP CIP, global variables only)
+  ccw_plc_discover       broadcast ListIdentity on all NICs
+  ccw_plc_identity       vendor/product/firmware/serial of one controller
+  ccw_plc_list_tags      global variables visible over CIP
+  ccw_plc_read           read one or more tags (optionally sample repeatedly)
+  ccw_plc_write          write a tag (requires confirm=true - this changes a running machine)
+NOT POSSIBLE HEADLESSLY: build/compile, download/upload, go online, forcing. Do those in CCW (ccw_open_in_ccw).`;
+
+tool("ccw_help", "List every ccw-mcp tool, what it does, and the limitations of this server.", {}, () => HELP);
+
+// ---------- read-only project tools ----------
+tool("ccw_solution_info", "Overview of a CCW solution: projects, controller catalog/firmware, POU count, PLC connection path and IP, HMI application file, build state.", solutionArg, (a) => {
+  const c = ctx(a.solution);
+  const dp = path.join(c.ctrl.camDir, "DevicePref.xml");
+  return {
+    solution: { name: c.sol.name, path: c.sol.path, ccwVersion: c.sol.ccwVersion },
+    projects: c.sol.projects.map(({ name, kind, file, hmi, camProjectVersion }) => ({ name, kind, file, camProjectVersion, hmi })),
+    controller: {
+      project: c.db.project, configuration: c.db.configuration, resource: c.db.resource,
+      connectionPath: fs.existsSync(dp) ? xmlTag(readText(dp), "Micro800ConnectionPath") : null,
+      ip: defaultIp(c),
+      pous: c.db.pous.length, variables: c.db.variables.length,
+      sourceDir: c.resDir,
+    },
+  };
+});
+
+tool("ccw_list_pous", "List the controller's POUs (programs, function blocks, functions) with language and scan order.", solutionArg, (a) => ctx(a.solution).db.pous);
+
+tool("ccw_read_pou", "Read a POU's logic. format: 'rungs' (numbered neutral-text rungs with comments, default), 'json' (parsed elements), 'raw' (.stf source), 'compiled' (ST generated by CCW's last build).", {
+  ...solutionArg,
+  pou: z.string().describe("POU name, e.g. Main"),
+  format: z.enum(["rungs", "json", "raw", "compiled"]).optional(),
+}, (a) => {
+  const c = ctx(a.solution);
+  const { meta, file, text } = readPou(c, a.pou);
+  const fmt = a.format ?? "rungs";
+  if (fmt === "raw") return text;
+  if (fmt === "compiled") {
+    const f = findPouFile(c.resDir, meta.name, ".txt");
+    if (!f) throw new Error("No compiled output (build the project in CCW first)");
+    return fs.readFileSync(f, "latin1");
+  }
+  const parsed = parseStf(text);
+  // Program locals live in Symbols; FB/function parameters and locals live in the block-parameter table.
+  const vars = meta.type === "program"
+    ? c.db.variables.filter((v) => v.pou?.toLowerCase() === meta.name.toLowerCase())
+    : (c.db.blockSignature(meta.name)?.params ?? []).map((p) => ({ ...p, direction: String(p.direction).toLowerCase() }));
+  const locals = vars.map((v) => `${v.direction === "input" ? "IN " : v.direction === "output" ? "OUT" : "VAR"} ${v.name} : ${v.type}${v.initialValue ? ` := ${v.initialValue}` : ""}${v.comment ? `  // ${v.comment}` : ""}`);
+  if (fmt === "json") return { ...meta, file, locals, ...parsed };
+  if (parsed.format !== "LD") return `${meta.type} ${meta.name} (${meta.language})\n${locals.join("\n")}\n---\n${parsed.body}`;
+  const lines = parsed.rungs.map((r) => `${r.comment ? `// ${r.comment.replace(/\r?\n/g, "\n// ")}\n` : ""}Rung ${r.number}: ${rungToText(r)}`);
+  return `${meta.type} ${meta.name} (LD, ${parsed.rungs.length} rungs)\n${locals.length ? `Locals:\n  ${locals.join("\n  ")}\n` : ""}Legend: XIC/XIO contacts, OTE coil, OTL/OTU set/reset coil, BST/NXB/BND branch, [Block:Instance(pin:=in, pin=>out)], Name{Alias}\n\n${lines.join("\n\n")}`;
+});
+
+tool("ccw_list_variables", "List project variables. Filter by scope (global/local), pou, kind (variable, io, fb_instance), and a regex over name/alias/comment.", {
+  ...solutionArg,
+  scope: z.enum(["global", "local", "all"]).optional(),
+  pou: z.string().optional().describe("Only locals of this POU"),
+  kind: z.enum(["variable", "io", "fb_instance", "system"]).optional(),
+  filter: z.string().optional().describe("Case-insensitive regex on name, alias or comment"),
+  limit: z.number().int().optional(),
+}, (a) => {
+  const re = a.filter ? new RegExp(a.filter, "i") : null;
+  let v = ctx(a.solution).db.variables;
+  if (a.scope && a.scope !== "all") v = v.filter((x) => x.scope === a.scope);
+  if (a.pou) v = v.filter((x) => x.pou?.toLowerCase() === a.pou.toLowerCase());
+  if (a.kind) v = v.filter((x) => x.kind === a.kind);
+  if (re) v = v.filter((x) => re.test(x.name) || re.test(x.alias ?? "") || re.test(x.comment ?? ""));
+  return { count: v.length, variables: v.slice(0, a.limit ?? 500) };
+});
+
+function crossRef(c, name) {
+  const needle = name.toLowerCase();
+  const hits = [];
+  for (const p of c.db.pous) {
+    const f = findPouFile(c.resDir, p.name, ".stf");
+    if (!f) continue;
+    const parsed = parseStf(fs.readFileSync(f, "latin1"));
+    if (parsed.format === "LD") {
+      for (const r of references(parsed)) {
+        const base = r.name.toLowerCase().split(/[.[]/)[0];
+        if (base === needle || r.name.toLowerCase() === needle || r.alias?.toLowerCase() === needle) hits.push({ pou: p.name, rung: r.rung, usage: r.usage, operand: r.name });
+      }
+    } else {
+      parsed.body.split(/\r?\n/).forEach((line, i) => {
+        if (new RegExp(`\\b${needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(line)) hits.push({ pou: p.name, line: i + 1, usage: /:=/.test(line.split(new RegExp(needle, "i"))[1] ?? "") ? "assignment?" : "reference", code: line.trim() });
+      });
+    }
+  }
+  return hits;
+}
+
+tool("ccw_get_variable", "Full definition of one variable (by name or I/O alias) plus every place it is used.", { ...solutionArg, name: z.string() }, (a) => {
+  const c = ctx(a.solution);
+  const n = a.name.toLowerCase();
+  const defs = c.db.variables.filter((v) => v.name.toLowerCase() === n || v.alias?.toLowerCase() === n);
+  if (!defs.length) throw new Error(`Variable not found: ${a.name}`);
+  return { definitions: defs, usedIn: crossRef(c, defs[0].name).concat(defs[0].alias ? crossRef(c, defs[0].alias) : []) };
+});
+
+tool("ccw_cross_reference", "Find every rung/line in every POU that reads or writes a variable, alias, FB instance, or member (e.g. RTO_1).", { ...solutionArg, name: z.string() }, (a) => {
+  const hits = crossRef(ctx(a.solution), a.name);
+  return { name: a.name, count: hits.length, hits };
+});
+
+tool("ccw_io_map", "Physical I/O map: embedded, plug-in and expansion channels with IEC address (%IX0.0.0 ...), alias, comment.", { ...solutionArg, usedOnly: z.boolean().optional().describe("Only points that have an alias or comment") }, (a) => {
+  let io = ctx(a.solution).db.variables.filter((v) => v.kind === "io");
+  if (a.usedOnly) io = io.filter((v) => v.alias || v.comment);
+  return io.map(({ name, alias, type, direction, wiring, ioDevice, ioSlot, comment }) => ({ name, alias, type, direction, address: wiring, device: ioDevice, slot: ioSlot, comment }));
+});
+
+tool("ccw_list_data_types", "User-defined (and optionally library) data types: arrays, structures, derived types.", { ...solutionArg, includeLibrary: z.boolean().optional() }, (a) => {
+  const t = ctx(a.solution).db.dataTypes;
+  return a.includeLibrary ? t : t.filter((x) => x.user);
+});
+
+tool("ccw_block_info", "Parameters of a function/function block (library like TON, RTO, SCALER, MSG_CIPSYMBOLIC, or user FBs). Omit name to list all library blocks.", { ...solutionArg, name: z.string().optional() }, (a) => {
+  const c = ctx(a.solution);
+  if (!a.name) return c.db.libraryBlocks();
+  const sig = c.db.blockSignature(a.name);
+  if (!sig) throw new Error(`Block not found: ${a.name}`);
+  return sig;
+});
+
+tool("ccw_logical_values", "Variable values from LogicalValues.csv (the snapshot CCW saves on upload/online). Not live - use ccw_plc_read for live values.", { ...solutionArg, filter: z.string().optional() }, (a) => {
+  const c = ctx(a.solution);
+  const f = path.join(c.ctrl.camDir, "LogicalValues.csv");
+  if (!fs.existsSync(f)) throw new Error("No LogicalValues.csv in project");
+  const re = a.filter ? new RegExp(a.filter, "i") : null;
+  const rows = readText(f).split(/\r?\n/).slice(2).filter(Boolean).map((l) => {
+    const i = l.indexOf(",");
+    return { name: l.slice(0, i).split(".").slice(3).join("."), value: l.slice(i + 1) };
+  }).filter((r) => !re || re.test(r.name));
+  return { file: f, modified: fs.statSync(f).mtime.toISOString(), count: rows.length, values: rows.slice(0, 1000) };
+});
+
+tool("ccw_datalog_config", "Datalog sets configured for the controller (DlgCfg.xml): variables, types, separator.", solutionArg, (a) => {
+  const c = ctx(a.solution);
+  const f = path.join(c.ctrl.camDir, "DlgCfg.xml");
+  if (!fs.existsSync(f)) return [];
+  const x = readText(f);
+  // Items and their container are both <DLGRCP_VarVA>; only the container's close tag is followed by the set <Name>.
+  return [...x.matchAll(/<ID>(\d+)<\/ID>\s*<DLGRCP_VarVA>([\s\S]*?)<\/DLGRCP_VarVA>\s*<Name>([^<]*)<\/Name>[\s\S]*?<Separator>([^<]*)<\/Separator>/g)].map((m) => ({
+    id: Number(m[1]), name: m[3], separator: m[4],
+    variables: [...m[2].matchAll(/<Name>([^<]*)<\/Name>[\s\S]*?<ISaDataType>([^<]*)<\/ISaDataType>/g)].map((v) => ({ name: v[1], type: v[2] })),
+  }));
+});
+
+// ---------- bridge (Automation Interface) tools ----------
+tool("ccw_get_config", "Read controller configuration through CCW's Automation Interface. Sections: general, tcpip, ethernet, startup, serial, usb, lcd, remoteLcd, memoryCard, memory, modbusTcpServer, downloadSourceCode, hardFault, allowRtcChangeInRun, firmwareRtc. Slow (~20 s).", {
+  ...solutionArg, section: z.string().optional().describe("Omit for all sections"),
+}, async (a) => runBridge("get-config", resolveSolution(a.solution), { section: a.section }));
+
+tool("ccw_set_config", "Change controller configuration in the project (not the live PLC), e.g. section=tcpip values={IpAddress:'192.168.1.10', EnableDHCP:false}. Backs up first. Download from CCW afterwards.", {
+  ...solutionArg, section: z.string(), values: z.record(z.string(), z.any()), backup: z.boolean().optional(),
+}, (a) => writeOp(a, `set-config-${a.section}`, () => runBridge("set-config", resolveSolution(a.solution), { section: a.section, values: a.values })));
+
+tool("ccw_create_variable", "Create a global variable (omit pou) or a local variable of a POU. type = any IEC/CCW type or FB name (BOOL, INT, DINT, REAL, TIME, STRING, TON, ...).", {
+  ...solutionArg,
+  name: z.string(), type: z.string(), pou: z.string().optional(),
+  direction: z.enum(["Var", "VarInput", "VarOutput"]).optional().describe("VarInput/VarOutput only for FB parameters"),
+  access: z.enum(["Read", "Write", "ReadWrite"]).optional(),
+  modifier: z.enum(["NonRetain", "Retain", "Constant"]).optional(),
+  dimensions: z.array(z.tuple([z.number().int(), z.number().int()])).optional().describe("Array bounds, e.g. [[1,10]]"),
+  stringSize: z.number().int().optional(),
+  backup: z.boolean().optional(),
+}, (a) => writeOp(a, `create-var-${a.name}`, () => runBridge("create-variable", resolveSolution(a.solution), a)));
+
+tool("ccw_delete_variable", "Delete a global variable (omit pou) or a POU's local variable. Does not edit logic that still references it.", {
+  ...solutionArg, name: z.string(), pou: z.string().optional(), backup: z.boolean().optional(),
+}, (a) => writeOp(a, `delete-var-${a.name}`, () => runBridge("delete-variable", resolveSolution(a.solution), a)));
+
+tool("ccw_create_data_type", "Create a user data type: kind=struct with fields [{name,type}], or kind=array with type and dimensions [[lo,hi],...].", {
+  ...solutionArg, kind: z.enum(["struct", "array"]), name: z.string(),
+  fields: z.array(z.object({ name: z.string(), type: z.string() })).optional(),
+  type: z.string().optional().describe("Element type for arrays"),
+  dimensions: z.array(z.tuple([z.number().int(), z.number().int()])).optional(),
+  backup: z.boolean().optional(),
+}, (a) => writeOp(a, `create-type-${a.name}`, () => runBridge(a.kind === "struct" ? "create-struct" : "create-array", resolveSolution(a.solution), a)));
+
+tool("ccw_create_define", "Create a define word (named constant substituted at compile time).", {
+  ...solutionArg, name: z.string(), value: z.string(), backup: z.boolean().optional(),
+}, (a) => writeOp(a, `create-define-${a.name}`, () => runBridge("create-define", resolveSolution(a.solution), a)));
+
+tool("ccw_export_pou", "Export a POU to CCW's native XML (variables + body). Returns the XML; also saved to `file` if given.", {
+  ...solutionArg, pou: z.string(), file: z.string().optional(),
+}, async (a) => {
+  const out = a.file ? path.resolve(a.file) : scratchFile(`${a.pou}.xml`);
+  await runBridge("export-pou", resolveSolution(a.solution), { pou: a.pou, file: out });
+  return { file: out, xml: readText(out) };
+});
+
+tool("ccw_write_pou", "Create (or replace) a POU from source text. language ST: body is IEC structured text. language LD: body is CCW .stf ladder text (SOR/XIC/OTE/FB.../EOR between BOF and EOF - see skill ccw-ladder-format). Variables are the POU's locals / FB parameters. Backs up first.", {
+  ...solutionArg,
+  name: z.string(),
+  kind: z.enum(["program", "function_block", "function"]).optional(),
+  language: z.enum(["ST", "LD"]).optional(),
+  body: z.string().describe("ST statements, or LD .stf text"),
+  variables: z.array(z.object({
+    name: z.string(), type: z.string(),
+    direction: z.enum(["Var", "VarInput", "VarOutput"]).optional(),
+    initialValue: z.string().optional(), comment: z.string().optional(), retain: z.boolean().optional(), stringSize: z.number().int().optional(),
+  })).optional(),
+  comment: z.string().optional(),
+  replace: z.boolean().optional().describe("Overwrite an existing POU with this name"),
+  backup: z.boolean().optional(),
+}, (a) => writeOp(a, `write-pou-${a.name}`, async () => {
+  const kind = a.kind ?? "program", language = a.language ?? "ST";
+  let body = a.body;
+  if (language === "LD" && !/#info=\s*QLD/.test(body)) body = `#info= QLD\r\nBOF\r\n${body}\r\nEOF\r\n#end_info`;
+  const file = scratchFile(`${a.name}.xml`);
+  fs.writeFileSync(file, pouXml({ name: a.name, kind, language, variables: a.variables, body, comment: a.comment }), "utf8");
+  return runBridge("import-pou", resolveSolution(a.solution), { file, replace: !!a.replace });
+}));
+
+tool("ccw_import_pou", "Import a POU from a CCW native XML file (e.g. produced by ccw_export_pou, possibly edited). Backs up first.", {
+  ...solutionArg, file: z.string(), name: z.string().optional().describe("Override POU name"), replace: z.boolean().optional(), backup: z.boolean().optional(),
+}, (a) => writeOp(a, "import-pou", () => runBridge("import-pou", resolveSolution(a.solution), { file: path.resolve(a.file), pou: a.name, replace: !!a.replace })));
+
+tool("ccw_delete_pou", "Delete a POU from the controller project. Backs up first.", {
+  ...solutionArg, pou: z.string(), backup: z.boolean().optional(),
+}, (a) => writeOp(a, `delete-pou-${a.pou}`, () => runBridge("delete-pou", resolveSolution(a.solution), { pou: a.pou })));
+
+function summarizeHmi(data) {
+  const out = { platform: null, comms: [], tags: [], other: [] };
+  const walk = (n, depth = 0) => {
+    if (!n || typeof n !== "object") return;
+    const p = n.props || {};
+    if (p.PlatformType) out.platform = { type: p.PlatformType, version: p.PlatformVersion, software: p.SoftwareVersion };
+    if (p.protocol) out.comms.push({ protocol: p.protocol });
+    if (p.Device_Name) out.comms.push({ device: p.Device_Name, model: p.Device_ModelInfo_Model });
+    if (p["Tag Name"]) out.tags.push({ name: p["Tag Name"], controller: p.Controller || null, address: p.Address || null, dataType: p["Data Type"], access: p.Access, description: p.Description || null });
+    if (Array.isArray(n.children)) n.children.forEach((ch) => walk(ch, depth + 1));
+  };
+  walk(data);
+  return out;
+}
+
+tool("ccw_hmi_info", "PanelView 800 application data via the Automation Interface: platform, controller comms, and HMI tags with the PLC address each one points to. raw=true returns the full property tree (large).", {
+  ...solutionArg, raw: z.boolean().optional(), depth: z.number().int().optional(),
+}, async (a) => {
+  const res = await runBridge("hmi-dump", resolveSolution(a.solution), { depth: a.depth ?? (a.raw ? 6 : 12) });
+  if (a.raw) return res;
+  const s = summarizeHmi(res.Data);
+  const c = ctx(a.solution);
+  const names = new Set(c.db.variables.flatMap((v) => [v.name.toLowerCase(), v.alias?.toLowerCase()]).filter(Boolean));
+  s.tags = s.tags.map((t) => ({ ...t, plcVariableExists: t.address ? names.has(t.address.toLowerCase().split(/[.[]/)[0]) : null }));
+  return { chaFile: res.ChaFilePath, ...s };
+});
+
+tool("ccw_backup", "Snapshot the whole solution folder (minus caches) to the ccw-mcp backup store.", { ...solutionArg, reason: z.string().optional() }, (a) => {
+  const sol = parseSolution(resolveSolution(a.solution));
+  return { backup: backupSolution(sol, a.reason ?? "manual") };
+});
+
+tool("ccw_list_backups", "List ccw-mcp backups of a solution (newest first). Restore = copy a backup folder back over the solution while CCW is closed.", solutionArg, (a) => listBackups(parseSolution(resolveSolution(a.solution)).name));
+
+// ---------- CCW application ----------
+tool("ccw_ccw_status", "Is CCW (or the Micro800 simulator) running, and is this solution currently locked by CCW?", solutionArg, (a) => {
+  const sln = resolveSolution(a.solution);
+  const lock = path.join(path.dirname(sln), "UserAccess.CCW.tmp");
+  let locked = false;
+  if (fs.existsSync(lock)) { try { fs.closeSync(fs.openSync(lock, "r+")); } catch { locked = true; } }
+  return { ccwProcesses: ccwProcesses(), lockFile: fs.existsSync(lock) ? lock : null, solutionLockedByCcw: locked, ccwInstall: CCW_DIR, ccwInstalled: fs.existsSync(path.join(CCW_DIR, "CCW.Shell.exe")) };
+});
+
+tool("ccw_open_in_ccw", "Launch the CCW GUI on the solution (for build, download, online monitoring - things the API cannot do).", solutionArg, (a) => {
+  const sln = resolveSolution(a.solution);
+  const exe = path.join(CCW_DIR, "CCW.Shell.exe");
+  if (!fs.existsSync(exe)) throw new Error(`CCW not found at ${exe}`);
+  spawn(exe, [sln], { detached: true, stdio: "ignore" }).unref();
+  return `Launched CCW on ${sln}`;
+});
+
+// ---------- live controller ----------
+tool("ccw_plc_discover", "Find EtherNet/IP devices (Micro800, PanelView, drives) by broadcasting ListIdentity on every network adapter.", {
+  timeoutMs: z.number().int().optional(), hosts: z.array(z.string()).optional().describe("Extra unicast IPs to probe"),
+}, (a) => discover(a));
+
+tool("ccw_plc_identity", "Identity of a controller: vendor, product name/code, firmware revision, serial, status.", plcArg, (a) => withSession(plcIp(a), (s) => s.identity()));
+
+tool("ccw_plc_list_tags", "List global variables the controller exposes over CIP (local POU variables are not accessible on Micro800).", { ...plcArg, includeSystem: z.boolean().optional() }, async (a) => {
+  const tags = await withSession(plcIp(a), (s) => s.listTags());
+  return a.includeSystem ? tags : tags.filter((t) => !t.system);
+});
+
+tool("ccw_plc_read", "Read live values of global variables (e.g. ['VAR_HMI_Mode_Auto','SYSTEM_STATE','Arr[2]']). samples>1 polls every intervalMs.", {
+  ...plcArg, tags: z.array(z.string()).min(1), samples: z.number().int().optional(), intervalMs: z.number().int().optional(),
+}, (a) => withSession(plcIp(a), async (s) => {
+  const rounds = [];
+  for (let k = 0; k < (a.samples ?? 1); k++) {
+    if (k) await new Promise((r) => setTimeout(r, a.intervalMs ?? 500));
+    const row = { t: new Date().toISOString(), values: {} };
+    for (const tag of a.tags) {
+      try { const r = await s.readTag(tag); row.values[tag] = { value: r.value, type: r.type }; } catch (e) { row.values[tag] = { error: e.message }; }
+    }
+    rounds.push(row);
+  }
+  return rounds.length === 1 ? rounds[0] : rounds;
+}));
+
+tool("ccw_plc_write", "WRITE a live value to a global variable on the running controller. This can move real equipment: only call after the user explicitly approved this exact tag and value, and pass confirm=true.", {
+  ...plcArg, tag: z.string(), value: z.union([z.string(), z.number(), z.boolean()]),
+  type: z.string().optional().describe("CIP type (BOOL, INT, DINT, REAL, TIME, STRING...). Read first if omitted."),
+  confirm: z.boolean().describe("Must be true"),
+}, async (a) => {
+  if (a.confirm !== true) throw new Error("Refusing to write without confirm=true (explicit user approval).");
+  return withSession(plcIp(a), async (s) => {
+    const before = await s.readTag(a.tag).catch(() => null);
+    const res = await s.writeTag(a.tag, a.value, a.type);
+    const after = await s.readTag(a.tag).catch(() => null);
+    return { ...res, before: before?.value, after: after?.value };
+  });
+});
+
+await server.connect(new StdioServerTransport());

@@ -1,0 +1,32 @@
+# --- PLC / HMI project files (kept local, not part of this repo) ---
+*.ccwsln
+Controller/
+PVc Project/
+FC_Washer_README.md
+UserAccess.CCW.tmp
+
+# --- CCW / Visual Studio shell state ---
+.vs/
+DawnCache/
+GPUCache/
+SpyListPersistence/
+
+# --- Node ---
+node_modules/
+npm-debug.log*
+
+# --- Bridge build output (CcwBridge.exe.config is a copy of Rockwell's CCW.Shell.exe.config) ---
+ccw-mcp/bridge/*.exe
+ccw-mcp/bridge/*.exe.config
+ccw-mcp/bridge/*.pdb
+
+# --- OS / editors ---
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# --- Local Claude Code settings ---
+.claude/settings.local.json

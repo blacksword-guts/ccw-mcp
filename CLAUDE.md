@@ -1,0 +1,125 @@
+\# CLAUDE.md
+
+
+
+\## Project Identity
+
+FC\_Washer is a PLC project that ties in with an HMI in software called CCW. The purpose of this project is to make an MCP server so that Claude an interact with CCW (Connected Components Workbench)
+
+- PLC project: `FC_Washer.ccwsln` = `Controller/` (Micro850 2080-L50E-24QWB, firmware 22, LD logic) + `PVc Project/` (PanelView 800 2711R-T10T). See `FC_Washer_README.md` for the machine (3-bay seed dryer). **These PLC/HMI files are local only - git-ignored, not in the repo.**
+- MCP server: `ccw-mcp/` (Node.js, stdio) + `ccw-mcp/bridge/CcwBridge.exe` (.NET x86 bridge to CCW's Automation Interface). Registered in `.mcp.json` as server `ccw` (portable: relative path, no env); default solution = the single `.ccwsln` next to `ccw-mcp/` (override with `CCW_SOLUTION`).
+- Repo: git, private GitHub, MIT. Tracked: `ccw-mcp/` (minus node_modules and the built exe/config), `SKILLS/`, docs (`README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `LICENSE`), `.mcp.json`, `.github/`.
+- Skills: `SKILLS/` (see Links).
+
+
+
+\## Key Commands
+
+You make the commands. You are in charge of properly naming commands. Whenever you make a command, make a new entry under this header "## Key Commands" explain what the command is, how to use it, etc. Also provide a general help command.
+
+**General help:** call MCP tool `ccw_help` - lists every tool, grouped by tier, plus what is impossible headlessly.
+
+Setup / maintenance (run in `ccw-mcp/`):
+| Command | What it does |
+|---|---|
+| `npm install` | install deps (`@modelcontextprotocol/sdk`, `mdb-reader`, `zod`) |
+| `npm run build:bridge` | compile `bridge/CcwBridge.exe` with the Windows csc.exe against installed CCW; copies `CCW.Shell.exe.config` next to it. Rerun after editing `CcwBridge.cs` or upgrading CCW |
+| `npm start` | run the MCP server on stdio (normally Claude Code starts it from `.mcp.json`) |
+| `npm test` | syntax check + unit tests (`test/ladder.test.mjs`, `test/cip.test.mjs` mock PLC) - no CCW project needed; what CI runs |
+| `npm run test:smoke` | end-to-end test of all read-only tools against `FC_Washer.ccwsln` (or `CCW_SOLUTION`) |
+| `node test/smoke.mjs --bridge <copy>.ccwsln` | also exercises the write tools - **only on a copy** in a folder named like the solution |
+| `bridge\CcwBridge.exe <cmd> <sln>` | raw bridge; JSON args on stdin, `@@CCWBRIDGE@@{...}` on stdout (cmds in SKILLS/ccw-project-internals) |
+
+MCP tools (all take optional `solution`, default env `CCW_SOLUTION`):
+| Tool | Use |
+|---|---|
+| `ccw_help` | tool list + limits |
+| `ccw_solution_info` | projects, controller, IP/connection path, HMI file |
+| `ccw_list_pous` | programs/FBs, language, order |
+| `ccw_read_pou {pou, format}` | `rungs` (neutral text, default) / `json` / `raw` .stf / `compiled` ST |
+| `ccw_list_variables {scope,pou,kind,filter,limit}` | variables (kind: variable, io, fb_instance) |
+| `ccw_get_variable {name}` | definition + all usages (accepts I/O aliases) |
+| `ccw_cross_reference {name}` | every rung that reads/writes a name |
+| `ccw_io_map {usedOnly}` | %IX/%QX/%IW/%QW points with alias + comment |
+| `ccw_list_data_types {includeLibrary}` | user arrays/structs |
+| `ccw_block_info {name}` | FB/function signature (TON, SCALER, user FBs); no name = list library blocks |
+| `ccw_logical_values {filter}` | last uploaded values (stale snapshot) |
+| `ccw_datalog_config` | datalog sets |
+| `ccw_get_config {section}` / `ccw_set_config {section, values}` | controller settings via Automation Interface |
+| `ccw_create_variable` / `ccw_delete_variable` | global (no pou) or POU-local variables |
+| `ccw_create_data_type {kind: struct\|array}` / `ccw_create_define` | user types / defines |
+| `ccw_export_pou {pou, file}` | POU -> native XML |
+| `ccw_write_pou {name, kind, language, body, variables, replace}` | create/replace POU from ST or LD text |
+| `ccw_import_pou {file, replace}` / `ccw_delete_pou {pou}` | native XML import / delete |
+| `ccw_hmi_info {raw}` | PanelView tags -> PLC addresses, flags missing PLC variables |
+| `ccw_backup` / `ccw_list_backups` | snapshot / list snapshots (`%LOCALAPPDATA%\ccw-mcp\backups`) |
+| `ccw_ccw_status` / `ccw_open_in_ccw` | CCW running / solution locked; open GUI (build, download, online) |
+| `ccw_plc_discover` / `ccw_plc_identity` | find EtherNet/IP devices / identity of one |
+| `ccw_plc_list_tags` / `ccw_plc_read {tags, samples, intervalMs}` | live global variables |
+| `ccw_plc_write {tag, value, confirm:true}` | live write - only after explicit user approval of that exact write |
+
+
+
+\## Conventions
+
+Same logic as "## Key Commands"
+
+- Tool names: `ccw_<verb>_<noun>`; live-controller tools are `ccw_plc_*`. Bridge command names are kebab-case verbs (`export-pou`).
+- Prefer offline tools (instant, safe while CCW is open); use bridge tools only to change the project.
+- Every project write goes through `writeOp` in `src/index.mjs` -> automatic backup first (opt out with `backup:false` only for scratch copies).
+- Never write to the live PLC without the user approving that exact tag/value in chat; `ccw_plc_write` requires `confirm:true`.
+- New logic: prefer ST via `ccw_write_pou`; LD is supported (.stf text) but must be built/checked in CCW.
+- Test write features on a copy under `%TEMP%\<anything>\FC_Washer\FC_Washer.ccwsln`, never on the real project.
+- C# bridge must stay C# 5 (no `?.`, `$""`, `nameof`) - it is compiled by the .NET Framework csc.exe.
+- PLC tag naming in this project: `PREFIX_Subsystem_Descriptor` with `DI_ DO_ AI_ AO_ VAR_ CFG_`.
+- After adding a tool: update `HELP` in `src/index.mjs`, the table above, the root `README.md` tool tables, `SKILLS/ccw-mcp-usage`, `test/smoke.mjs`, and `CHANGELOG.md` (see `CONTRIBUTING.md`).
+- Never commit PLC/HMI project files, `CcwBridge.exe` or `CcwBridge.exe.config` (copy of Rockwell's config) - `.gitignore` covers them; check `git status` before committing.
+- Commits: short imperative subject; end with the Co-Authored-By trailer.
+
+
+
+\## Hard Stops
+
+There are none.
+
+
+
+\## Gotchas
+
+You figure them out, once you figure them out. Write down under this header, what they are and how to fix them/go around them.
+
+0. **DANGER - the Automation Interface rewrites the PanelView `.cha` on every open/close**, at the absolute folder stored in `PVc Project/Library.pvc` - which for this copy (and any copied solution) is the ORIGINAL `C:\PLC Projects\FC_Washer`. This happened once during development (2026-11-01: original `PV800_App1.cha` rewritten 12:13 and 12:25; controller DB untouched). Fix (in place): `src/bridge.mjs` never opens the real solution - controller commands get a staged controller-only `.ccwsln` + junction to `Controller/`; `hmi-dump` gets a throwaway copy with `Library.pvc` repointed; `CcwBridge.SaveAnd` saves only the Micro800 project. Never call the bridge exe directly on a real solution that contains an HMI project.
+1. **Automation Interface needs CCW's runtime config.** Error "Mixed mode assembly is built against version 'v1.0.3705'" -> the host exe needs `useLegacyV2RuntimeActivationPolicy`; `build.ps1` copies `CCW.Shell.exe.config` to `CcwBridge.exe.config`. Must be x86.
+2. **Solution folder must be named like the solution.** This repo is `MCP_CCW\FC_Washer.ccwsln`; the AI looks for `...\FC_Washer\UserAccess.CCW.tmp` and fails with "Solution is currently open by another process". Fix (automatic): the staged solution lives at `%LOCALAPPDATA%\ccw-mcp\stage\<hash>-controller\FC_Washer\` (see gotcha 0).
+3. **Don't edit while CCW has the solution open.** Because the bridge opens a staged copy, the AI's own lock check can't see CCW; `runBridge` checks the real `UserAccess.CCW.tmp` lock instead. Close the solution in CCW first (`ccw_ccw_status`).
+4. **Stock `XmlImportProgram` creates an empty POU** (it deserializes with `Recursive=false`). Use bridge `import-pou` (`ccw_write_pou`/`ccw_import_pou`), which reimplements it with `Recursive=true`.
+5. **POU body comes from a sidecar `<xmlname>.stf`**, not from `<PouBody>` - `import-pou` writes the sidecar automatically ("Missing File : ...stf" message means it was absent).
+6. **No public export API.** `export-pou` calls non-public `_cam5Resource.GetXmlDataImporter().Serialize`. May break on a CCW upgrade - rerun `npm run build:bridge` and `npm run test` after upgrading CCW.
+7. **Bridge calls are slow (~20 s for controller edits, ~35 s for `ccw_hmi_info`)** - each starts a new process that boots the CAM environment and opens the solution. Don't loop them; batch. MCP clients with a 60 s request timeout (the SDK default) can cut them off: raise it (Claude Code: env `MCP_TOOL_TIMEOUT` in ms; SDK: `callTool(..., {timeout})`).
+8. **FB parameters/locals are not in the `Symbols` table** - they are in `Functions and FB Parameters`. Program locals are in `Symbols` (RefScope 2).
+9. **HMI `Library.pvc` holds an absolute path** (`C:\PLC Projects\FC_Washer\PVc Project`). In this copy it still points at the original `C:\PLC Projects\FC_Washer` solution, so `ccw_hmi_info` reads the original's `.cha`. `ccw_solution_info` reports `recordedDirMatches:false` when this happens. Fix by re-saving the HMI project from CCW at the new location.
+10. **Controller is offline / link-local.** Project IP is `169.254.145.220` (DHCP on). Live tools time out unless the PC has a 169.254.x.x address on the same network. Only global variables are readable over CIP.
+11. **No headless build/download/online/force.** CCW's API has none; use `ccw_open_in_ccw`. Imported LD gets its `.AcfMlge` layout regenerated by CCW - always Build in CCW after a write.
+12. `LogicalValues.csv` is a snapshot from the last upload, not live data.
+13. Project files mix casing (`Main.stf` vs `MAIN.txt`) - always look files up case-insensitively (`findPouFile`).
+14. **The `ccw` MCP server can disconnect mid-session** (its tools vanish). Workaround: a Node script that imports `ccw-mcp/src/*.mjs` directly - `backupSolution(parseSolution(resolveSolution(sln)), reason)` then `runBridge("<cmd>", sln, args)` (keeps the staging + CCW lock check from gotcha 0/3); read back with `openDb(controllerProject(sol).dbPath)`. Never call `CcwBridge.exe` directly instead.
+
+
+
+\## Links
+
+Feel free to entry this header with links that are helpful for this project. You are in charge of this.
+
+- Server code: `ccw-mcp/README.md`, entry `ccw-mcp/src/index.mjs`, bridge `ccw-mcp/bridge/CcwBridge.cs`
+- Skills: `SKILLS/ccw-mcp-usage/SKILL.md` (how to use the tools), `SKILLS/ccw-ladder-format/SKILL.md` (.stf ladder syntax), `SKILLS/ccw-project-internals/SKILL.md` (file formats, accdb tables, Automation Interface, quirks), `SKILLS/micro800-cip/SKILL.md` (live EtherNet/IP + safety)
+- CCW install: `C:\Program Files (x86)\Rockwell Automation\CCW` (Automation Interface DLLs in `AutomationInterface\` and `PackagesToLoad\`)
+- Original solution this copy came from: `C:\PLC Projects\FC_Washer`
+- MCP spec: https://modelcontextprotocol.io
+- Rockwell Micro800 programming manual (ladder instruction reference): https://literature.rockwellautomation.com/idc/groups/literature/documents/rm/2080-rm001_-en-e.pdf
+- EtherNet/IP / CIP background (ODVA): https://www.odva.org/technology-standards/key-technologies/ethernet-ip/
+
+
+
+\## Sub-Agents
+
+Feel free to spin up any sub-agents and delegate specific, measurable, achievable, relevant and time-bound GOALS to them.
