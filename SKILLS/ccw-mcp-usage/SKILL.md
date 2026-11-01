@@ -36,6 +36,11 @@ Every bridge write makes a backup first (see `ccw_list_backups`).
 exact property names returned (e.g. `tcpip` -> `IpAddress`, `EnableDHCP`). Changes are to the project; the
 user must download.
 
+**Documentation / audit:** `ccw_export_vault {includeHmi: true}` writes `<Solution>_Vault/` - an Obsidian vault
+with a page per POU (rungs with `[[links]]`), tag, I/O point, local and HMI tag. `Index.md` lists findings worth
+raising with the user: unused tags, HMI tags no logic reads (e.g. a dead HMI button), tags written by several
+POUs, HMI bindings to missing variables. Users add notes below the end marker on any page; regenerating keeps them.
+
 **HMI:** `ccw_hmi_info` lists every PanelView tag, its PLC address, and whether that PLC variable exists
 (`plcVariableExists: false` = broken HMI binding).
 

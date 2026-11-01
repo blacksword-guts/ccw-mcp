@@ -30,3 +30,6 @@ Desktop.ini
 
 # --- Local Claude Code settings ---
 .claude/settings.local.json
+
+# --- Generated Obsidian vaults (contain PLC project details) ---
+*_Vault/

@@ -11,8 +11,8 @@
   "scripts": {
     "start": "node src/index.mjs",
     "build:bridge": "powershell -NoProfile -ExecutionPolicy Bypass -File bridge/build.ps1",
-    "check": "node --check src/index.mjs && node --check src/solution.mjs && node --check src/projectdb.mjs && node --check src/ladder.mjs && node --check src/cip.mjs && node --check src/bridge.mjs",
-    "test": "npm run check && node test/ladder.test.mjs && node test/cip.test.mjs",
+    "check": "node --check src/index.mjs && node --check src/solution.mjs && node --check src/projectdb.mjs && node --check src/ladder.mjs && node --check src/cip.mjs && node --check src/bridge.mjs && node --check src/vault.mjs",
+    "test": "npm run check && node test/ladder.test.mjs && node test/vault.test.mjs && node test/cip.test.mjs",
     "test:smoke": "node test/smoke.mjs"
   },
   "keywords": ["mcp", "model-context-protocol", "claude", "plc", "rockwell", "allen-bradley", "ccw", "micro800", "micro850", "panelview", "ethernet-ip", "cip", "ladder-logic"],

@@ -53,6 +53,7 @@ MCP tools (all take optional `solution`, default env `CCW_SOLUTION`):
 | `ccw_import_pou {file, replace}` / `ccw_delete_pou {pou}` | native XML import / delete |
 | `ccw_hmi_info {raw}` | PanelView tags -> PLC addresses, flags missing PLC variables |
 | `ccw_backup` / `ccw_list_backups` | snapshot / list snapshots (`%LOCALAPPDATA%\ccw-mcp\backups`) |
+| `ccw_export_vault {dir, includeHmi}` | Obsidian vault of linked Markdown (default `<solution dir>/<Name>_Vault`, git-ignored). Generated block per page between `ccw-mcp:generated` markers; text below the end marker = user notes, kept on regenerate. Pages without markers are never overwritten; removed items are reported as `stale`, never deleted. `Index.md` lists findings |
 | `ccw_ccw_status` / `ccw_open_in_ccw` | CCW running / solution locked; open GUI (build, download, online) |
 | `ccw_plc_discover` / `ccw_plc_identity` | find EtherNet/IP devices / identity of one |
 | `ccw_plc_list_tags` / `ccw_plc_read {tags, samples, intervalMs}` | live global variables |

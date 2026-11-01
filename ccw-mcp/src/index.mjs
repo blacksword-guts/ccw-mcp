@@ -11,6 +11,7 @@ import { openDb } from "./projectdb.mjs";
 import { parseStf, rungToText, references } from "./ladder.mjs";
 import { runBridge, backupSolution, listBackups, ccwProcesses, DATA_DIR } from "./bridge.mjs";
 import { withSession, discover } from "./cip.mjs";
+import { buildVault, writeVault } from "./vault.mjs";
 
 const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
 
@@ -127,6 +128,8 @@ PROJECT EDITS (via CCW Automation Interface bridge; ~20 s each; auto-backup firs
   ccw_delete_pou
   ccw_hmi_info                         PanelView 800 app: comms, HMI tags -> PLC addresses, screens
   ccw_backup / ccw_list_backups
+DOCUMENTATION
+  ccw_export_vault                     project -> Obsidian vault of linked Markdown (POUs, tags, I/O, HMI); keeps your notes on regenerate
 CCW APP
   ccw_ccw_status / ccw_open_in_ccw     is CCW running / is the solution locked; launch CCW on the solution
 LIVE CONTROLLER (EtherNet/IP CIP, global variables only)
@@ -378,6 +381,40 @@ tool("ccw_hmi_info", "PanelView 800 application data via the Automation Interfac
   const names = new Set(c.db.variables.flatMap((v) => [v.name.toLowerCase(), v.alias?.toLowerCase()]).filter(Boolean));
   s.tags = s.tags.map((t) => ({ ...t, plcVariableExists: t.address ? names.has(t.address.toLowerCase().split(/[.[]/)[0]) : null }));
   return { chaFile: res.ChaFilePath, ...s };
+});
+
+tool("ccw_export_vault", "Write the controller project as an Obsidian vault of linked Markdown: one page per POU (rungs with [[links]] to every tag), global variable, I/O point, POU-local variable and (optionally) HMI tag, plus Index/Programs/Tags/IO Map pages and findings (unused tags, multiple writers, broken HMI bindings). Re-running updates generated sections and keeps the user's notes on each page. Does not modify the CCW project.", {
+  ...solutionArg,
+  dir: z.string().optional().describe("Vault folder. Default: <solution folder>/<SolutionName>_Vault"),
+  includeHmi: z.boolean().optional().describe("Also add PanelView tags (uses the bridge, ~35 s)"),
+}, async (a) => {
+  const c = ctx(a.solution);
+  const dir = path.resolve(a.dir ?? path.join(c.sol.dir, `${c.sol.name}_Vault`));
+  const projectDirs = c.sol.projects.map((p) => path.dirname(p.file).toLowerCase());
+  if (dir.toLowerCase() === c.sol.dir.toLowerCase() || projectDirs.some((d) => (dir.toLowerCase() + path.sep).startsWith(d + path.sep))) {
+    throw new Error(`Refusing to write the vault into the CCW project itself (${dir}); pick a separate folder.`);
+  }
+  const pous = c.db.pous.map((p) => {
+    const f = findPouFile(c.resDir, p.name, ".stf");
+    const locals = p.type === "program"
+      ? c.db.variables.filter((v) => v.pou?.toLowerCase() === p.name.toLowerCase()).map((v) => ({ name: v.name, type: v.type, direction: v.direction === "internal" ? null : v.direction, initialValue: v.initialValue, comment: v.comment }))
+      : (c.db.blockSignature(p.name)?.params ?? []).map((x) => ({ name: x.name, type: x.type, direction: String(x.direction).toLowerCase() === "local" ? null : String(x.direction).toLowerCase(), initialValue: x.initialValue, comment: x.comment }));
+    return { ...p, locals, parsed: f ? parseStf(fs.readFileSync(f, "latin1")) : null };
+  });
+  let hmiTags;
+  if (a.includeHmi) {
+    const res = await runBridge("hmi-dump", c.sol.path, { depth: 12 });
+    hmiTags = summarizeHmi(res.Data).tags;
+  }
+  const pages = buildVault({
+    solution: { name: c.sol.name, path: c.sol.path },
+    controller: { catalog: c.db.configuration, ip: defaultIp(c), resource: c.db.resource?.name },
+    pous,
+    globals: c.db.variables.filter((v) => v.scope === "global" && v.kind !== "system"),
+    hmiTags,
+  });
+  const stats = writeVault(dir, pages);
+  return { vault: dir, pages: pages.size, ...stats, open: "In Obsidian: Open folder as vault -> select this folder, then open Index.md (Graph view shows the links)." };
 });
 
 tool("ccw_backup", "Snapshot the whole solution folder (minus caches) to the ccw-mcp backup store.", { ...solutionArg, reason: z.string().optional() }, (a) => {

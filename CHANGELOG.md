@@ -3,6 +3,11 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- `ccw_export_vault`: exports the controller project as an Obsidian vault of linked Markdown (POUs with
+  linked rungs, tags, I/O, locals, HMI tags, maps of content, findings). Regeneration keeps user notes,
+  never overwrites hand-written pages, and reports stale pages instead of deleting them.
+
 ### Changed
 - Minimum Node.js is now 22 (Node 20 is end-of-life); CI tests Node 22 and 24 using `actions/checkout@v7` and `actions/setup-node@v7`.
 

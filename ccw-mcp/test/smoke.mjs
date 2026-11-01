@@ -3,6 +3,8 @@
 // --bridge runs the (slow, writing) Automation Interface tools - point it at a COPY of the project.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -45,6 +47,9 @@ await call("ccw_datalog_config", {}, 300);
 await call("ccw_ccw_status");
 await call("ccw_list_backups", {}, 200);
 await call("ccw_plc_discover", { timeoutMs: 1500 }, 300);
+const vaultDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccw-smoke-vault-"));
+await call("ccw_export_vault", { dir: vaultDir }, 300);
+fs.rmSync(vaultDir, { recursive: true, force: true });
 
 if (bridgeSln) {
   const s = { solution: bridgeSln };

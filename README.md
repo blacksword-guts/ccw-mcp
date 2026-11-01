@@ -17,6 +17,7 @@ write **live tags** on a running controller over EtherNet/IP.
 | **Read the project** | list programs/FBs, read ladder rungs as text, list variables, cross-reference any tag, I/O map, data types, block signatures, datalog sets | parses the project database (`PrjLibrary.accdb`) and POU source (`.stf`) directly | milliseconds; works while CCW is open |
 | **Edit the project** | create/delete variables, data types, defines; create/replace/delete POUs from Structured Text or ladder text; export POUs to XML; change controller settings (IP, serial, startup…) | .NET bridge over CCW's own Automation Interface | ~20 s per call; automatic backup first |
 | **HMI** | list every PanelView tag and the PLC address it reads, flag bindings to missing PLC variables | Automation Interface, on a throwaway copy | ~35 s |
+| **Documentation** | generate an [Obsidian](https://obsidian.md) vault: every POU, tag, I/O point and HMI tag as a linked page, browsable in Graph view, with your own notes kept across regenerations | builds Markdown from the readers above | ~1 s (~25 s with HMI) |
 | **Live controller** | discover devices, controller identity, list/read global tags (with sampling), write a tag (explicit confirmation required) | built-in EtherNet/IP + CIP client | milliseconds |
 
 Not possible through CCW's API: **build, download/upload, going online, forcing**. `ccw_open_in_ccw`
@@ -113,6 +114,14 @@ Run `ccw_help` for the live list.
 | `ccw_delete_pou` | remove a POU |
 | `ccw_hmi_info` | PanelView tags → PLC addresses, missing-variable check |
 | `ccw_backup` / `ccw_list_backups` | snapshot / list snapshots |
+</details>
+
+<details>
+<summary><b>Documentation — Obsidian vault</b></summary>
+
+| Tool | Description |
+|---|---|
+| `ccw_export_vault` | writes the project as linked Markdown: one page per POU, tag, I/O point, local and HMI tag, plus Index / Programs / Tags / IO Map pages and findings (unused tags, HMI buttons no logic reads, tags written by several POUs, broken HMI bindings). Re-running keeps your notes on each page. |
 </details>
 
 <details>
