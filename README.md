@@ -25,7 +25,7 @@ launches CCW on the solution for those steps.
 ## Requirements
 
 - Windows 10/11 with **CCW 22** installed (default `C:\Program Files (x86)\Rockwell Automation\CCW`)
-- **Node.js 20+**
+- **Node.js 22+**
 - .NET Framework 4.8 (ships with Windows) — only needed for the edit/HMI tools
 - For live tools: network access to the controller on TCP/UDP 44818
 

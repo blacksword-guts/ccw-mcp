@@ -3,6 +3,8 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Minimum Node.js is now 22 (Node 20 is end-of-life); CI tests Node 22 and 24 using `actions/checkout@v7` and `actions/setup-node@v7`.
 
 ## [0.1.0] - 2026-11-01
 ### Added

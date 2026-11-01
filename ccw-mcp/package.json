@@ -6,7 +6,7 @@
   "main": "src/index.mjs",
   "bin": { "ccw-mcp": "src/index.mjs" },
   "files": ["src", "bridge/CcwBridge.cs", "bridge/build.ps1", "README.md"],
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=22" },
   "os": ["win32", "linux", "darwin"],
   "scripts": {
     "start": "node src/index.mjs",
