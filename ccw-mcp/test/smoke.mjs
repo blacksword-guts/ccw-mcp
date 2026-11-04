@@ -56,6 +56,11 @@ await call("ccw_kb_list", { dir: vaultDir }, 200);
 const entry = await call("ccw_log_add", { dir: vaultDir, title: "Smoke test entry", kind: "diagnosis", summary: "Smoke test.", related: ["Main", "CFG_Purge_Duration"] }, 200);
 await call("ccw_log_list", { dir: vaultDir, related: "Main" }, 200);
 await call("ccw_log_update", { dir: vaultDir, page: JSON.parse(entry).page, status: "resolved", followUp: "done" }, 200);
+await call("ccw_list_summaries", { dir: vaultDir, limit: 2 }, 300);
+await call("ccw_set_summaries", { dir: vaultDir, summaries: [{ page: "Index", summary: "Smoke test overview." }] }, 200);
+const docsDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccw-smoke-docs-"));
+await call("ccw_generate_documentation", { dir: vaultDir, out: docsDir, deploy: false }, 300);
+fs.rmSync(docsDir, { recursive: true, force: true });
 fs.rmSync(vaultDir, { recursive: true, force: true });
 
 if (bridgeSln) {

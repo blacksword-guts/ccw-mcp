@@ -130,6 +130,9 @@ Run `ccw_help` for the live list.
 | `ccw_kb_list` | documents in the knowledge base |
 | `ccw_log_add` | logbook entry: diagnosis, change, commissioning, maintenance, incident or note, linked to related tags/POUs |
 | `ccw_log_list` / `ccw_log_update` | filter entries (related item, kind, status, date); close an entry or append a follow-up |
+| `ccw_list_summaries` | vault pages missing a 1-2 sentence AI summary (or whose logic changed since), with compact context to write it from |
+| `ccw_set_summaries` | save summaries into the vault pages (notes area, so they survive regeneration and can be edited in Obsidian) |
+| `ccw_generate_documentation` | refresh the vault, build a static docs website from it (overview + findings, a page per program, FB, tag, I/O point, data type and HMI tag with its summary on top and full detail below, sidebar, search, readable ladder/ST) and deploy it to Railway; returns the public URL. `deploy:false` builds locally only |
 
 Vault layout:
 ```

@@ -13,6 +13,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - Logbook: `ccw_log_add`, `ccw_log_list`, `ccw_log_update`; generated `Log.md` index and a Logbook section on
   every related page. Every project edit made through the server is logged automatically (`log: false` to skip).
 - `ccw_export_vault` caches the last HMI read so plain exports keep HMI pages.
+- Documentation website: `ccw_generate_documentation` builds a static, dependency-free docs site from the vault
+  (overview with project summary and findings, section listings, a page per program/FB/tag/I/O point/data
+  type/HMI tag with readable ladder and linked ST, sidebar, search) and deploys it to Railway via the Railway
+  CLI, returning the URL. `ccw_list_summaries` / `ccw_set_summaries` manage the 1-2 sentence AI summaries,
+  stored in the vault (kept on regenerate, flagged stale when the item changes).
+- Vault: user data types get pages (`DataTypes/`, `Data Types.md`).
 - `ccw_create_variables` (bridge `create-variables`): create many variables with one open/save of the solution
   (~20 s total instead of ~20 s per variable); per-item errors are reported, the rest are still created.
 

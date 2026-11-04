@@ -41,6 +41,15 @@ with a page per POU (rungs with `[[links]]`), tag, I/O point, local and HMI tag.
 raising with the user: unused tags, HMI tags no logic reads (e.g. a dead HMI button), tags written by several
 POUs, HMI bindings to missing variables. Users add notes below the end marker on any page; regenerating keeps them.
 
+**Documentation website (shareable link):** 1) `ccw_generate_documentation {deploy:false}` refreshes the vault and
+reports how many summaries are missing/stale. 2) `ccw_list_summaries` (40 per call, project overview last) -> write
+1-2 plain sentences per item for a semi-technical reader (what it is / does on the machine; no rung-by-rung
+retelling; say "unused" when it is) -> `ccw_set_summaries {summaries:[{page, summary}]}`; repeat until `total` is 0.
+Use `ccw_read_pou` when the context is truncated. The `Index` overview can be a short paragraph. 3)
+`ccw_generate_documentation` builds `<Solution>_Docs/` and deploys to Railway (CLI must be installed + `railway
+login` done by the user once); give the user the returned `url`. Later runs redeploy to the same service/URL
+(saved in `<vault>/.ccw-mcp/docs.json`); re-summarise only what `ccw_list_summaries` reports as stale.
+
 **Knowledge questions** ("what does CIP error 0x0F mean?", "what's the purge time spec?"):
 `ccw_kb_search {query}` first; answer only from the returned snippets and cite each claim with the hit's `cite`
 (e.g. `[[RSLinx Classic Getting Results Guide#Page 59]]`). If nothing relevant comes back, say so, retry with
