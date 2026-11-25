@@ -234,21 +234,50 @@ export const SCENARIOS = [
   },
   {
     id: "lt1-frozen",
-    title: "LT1 freezes mid-fill (open question: overfill relies on LT1 only)",
+    title: "LT1 freezes mid-fill: LSH1 stops the fill, operator drains in Manual, ACK recovers",
     async run(ses) {
       const inv = invariants(ses);
       startAuto(ses);
       ses.press("VAR_HMI_Tank_Start");
       until(ses, () => ses.plant.s.levelPct > 30, 10 * MIN, inv);
       ses.plant.faults.lt1Stuck = true;
-      until(ses, () => g(ses, "VAR_Alm_SlowFill") || g(ses, "VAR_Fault_Active"), 20 * MIN, inv, 200);
-      ses.advance(S);
-      const spilled = ses.plant.s.spilledGal;
+      const hasLsh = ses.plc.has("VAR_Alm_LSH1_High");
+      until(ses, () => (hasLsh && g(ses, "VAR_Alm_LSH1_High")) || g(ses, "VAR_Alm_SlowFill") || g(ses, "VAR_Fault_Active"), 20 * MIN, inv, 100);
+      ses.advance(5 * S);
+      const lvlTrip = ses.plant.s.levelPct, spilled = ses.plant.s.spilledGal, why = activeAlarms(ses).join(", ");
+      // operator: Manual, open the drain, wait, ACK
+      ses.plc.set("VAR_HMI_Mode_Req", 1); ses.advance(200);
+      ses.plc.set("VAR_HMI_Man_Drain", true);
+      until(ses, () => ses.plant.s.levelPct < 50, 10 * MIN, inv);
+      ses.plc.set("VAR_HMI_Man_Drain", false);
+      ses.plant.faults.lt1Stuck = false;
+      ses.advance(2 * S); ackOnce(ses); ackOnce(ses); ses.advance(2 * S);
       return { checks: [
-        chk(g(ses, "VAR_Alm_SlowFill"), `fill timeout stopped the fill at ${fmtTime(ses.plc.now)}`),
-        chk(!g(ses, "VAR_Alm_HighLevel"), "high-level alarm never fired (it reads the same frozen LT1)", { finding: true }),
-        chk(spilled < 0.01, spilled > 0.01 ? `FINDING: tank overflowed ${spilled.toFixed(1)} gal before the fill timeout - an independent high-level switch would catch this` : "no overflow", { finding: true }),
-        ...inv.results(["spill"]),
+        chk(hasLsh, "project has the LSH1 high-level switch", { finding: !hasLsh }),
+        chk(hasLsh && g(ses, "VAR_Alm_LSH1_High") === false && ses.events.some((e) => /LSH1/.test(e.text)), `LSH1 alarm raised (fill stopped at ${lvlTrip.toFixed(1)} %, alarms then: ${why})`, { finding: !hasLsh }),
+        chk(spilled < 0.01, spilled > 0.01 ? `FINDING: tank overflowed ${spilled.toFixed(1)} gal - overfill relies on LT1 only` : "no overflow", { finding: !hasLsh }),
+        chk(ses.plant.s.levelPct < 50, `operator could drain in Manual while the alarm was latched (${ses.plant.s.levelPct.toFixed(1)} %)`),
+        chk(g(ses, "VAR_Sys_OK"), `system OK again after ACK (${activeAlarms(ses).join(", ") || "no alarms"})`),
+        ...inv.results(hasLsh ? [] : ["spill"]),
+      ] };
+    },
+  },
+  {
+    id: "lsh1-wire-break",
+    title: "LSH1 wire break: alarm at once, no filling (fail-safe switch)",
+    async run(ses) {
+      if (!ses.plc.has("VAR_Alm_LSH1_High")) return { checks: [chk(false, "project has no LSH1 switch", { finding: true })] };
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.plant.faults.lsh1Fail = true;
+      ses.advance(S);
+      ses.press("VAR_HMI_Tank_Start");
+      ses.advance(30 * S);
+      return { checks: [
+        chk(g(ses, "VAR_Alm_LSH1_High"), "LSH1 alarm on wire break"),
+        chk(!ses.plc.G._IO_EM_DO_06 && !ses.plc.G._IO_EM_DO_07 && ses.plant.s.levelPct < 0.1, "no fill valve opened"),
+        chk(g(ses, "VAR_Tank_Step") === 0 || g(ses, "VAR_Tank_Step") === 999, `tank cycle did not run (step ${g(ses, "VAR_Tank_Step")})`),
+        ...inv.results(),
       ] };
     },
   },

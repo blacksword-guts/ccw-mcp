@@ -45,7 +45,7 @@ export const meta = {
     ["VAR_Alm_Vibration", "Centrifuge vibration"], ["VAR_Alm_TankLid_Timeout", "Tank lid travel timeout"],
     ["VAR_Alm_CentLid_Timeout", "Centrifuge lid travel timeout"], ["VAR_Alm_CentLock_Timeout", "Centrifuge lid lock/unlock timeout"],
     ["VAR_Alm_SpinNotLocked", "Spinning while lid not locked"], ["VAR_Alm_SlowFill", "Slow fill"], ["VAR_Alm_SlowDrain", "Slow drain"],
-    ["VAR_Alm_HighLevel", "Tank high level"], ["VAR_Alm_AI_Fault", "Analog signal fault (LT1/TT1)"], ["VAR_Wrn_TankTemp", "Tank temperature out of band (warning)"],
+    ["VAR_Alm_HighLevel", "Tank high level"], ["VAR_Alm_AI_Fault", "Analog signal fault (LT1/TT1)"], ["VAR_Alm_LSH1_High", "LSH1 high-level switch tripped"], ["VAR_Wrn_TankTemp", "Tank temperature out of band (warning)"],
   ].map(([tag, text]) => ({ tag, text, warning: tag.startsWith("VAR_Wrn") })),
   setpoints: [
     ["CFG_Tank_Fill_Level_Pct", "Fill level", "%"], ["CFG_Tank_High_Level_Pct", "High level alarm", "%"], ["CFG_Tank_Empty_Level_Pct", "Empty level", "%"],
@@ -62,7 +62,7 @@ export const meta = {
     ["_IO_EM_DI_04", "DI4", "PX4 centrifuge lid open"], ["_IO_EM_DI_05", "DI5", "PX1 tank lid closed"], ["_IO_EM_DI_06", "DI6", "PX2 tank lid open"],
     ["_IO_EM_DI_07", "DI7", "VFD1 blower healthy"], ["_IO_EM_DI_08", "DI8", "VFD2 recirc healthy"], ["_IO_EM_DI_09", "DI9", "VFD3 centrifuge healthy"],
     ["_IO_EM_DI_10", "DI10", "Centrifuge speed above zero"], ["_IO_EM_DI_11", "DI11", "Field supply live"], ["_IO_EM_DI_12", "DI12", "Air pressure OK"],
-    ["_IO_EM_DI_13", "DI13", "spare"],
+    ["_IO_EM_DI_13", "DI13", "spare (reserved: centrifuge lid closed)"], ["_IO_EM_DI_14", "DI14", "LSH1 tank high-level switch (1 = OK)"],
     ["_IO_EM_DO_00", "DO0", "SV1A tank lid open"], ["_IO_EM_DO_01", "DO1", "SV1B tank lid close"], ["_IO_EM_DO_02", "DO2", "SV2A centrifuge lid open"],
     ["_IO_EM_DO_03", "DO3", "SV2B centrifuge lid close"], ["_IO_EM_DO_06", "DO6", "V1 domestic water fill"], ["_IO_EM_DO_07", "DO7", "V2 hot water fill"],
     ["_IO_EM_DO_08", "DO8", "V3 tank drain"], ["_IO_EM_DO_09", "DO9", "S3 lid unlock request (via SSM)"],
@@ -88,6 +88,8 @@ export const meta = {
     { id: "lt1Fail", label: "LT1 wire break (0 mA)", group: "Instruments" },
     { id: "lt1Stuck", label: "LT1 frozen at current reading", group: "Instruments" },
     { id: "tt1Fail", label: "TT1 wire break (0 mA)", group: "Instruments" },
+    { id: "lsh1Fail", label: "LSH1 wire break", group: "Instruments" },
+    { id: "lsh1Stuck", label: "LSH1 stuck OK (never trips)", group: "Instruments" },
   ],
   trends: [
     { tag: "AI_Tank_Level_Pct", label: "Level %", plant: "levelPct", max: 100 },
@@ -97,7 +99,7 @@ export const meta = {
 };
 
 export const defaults = {
-  tankGal: 80, coldGpm: 10, hotGpm: 10, drainGpmFull: 24,
+  tankGal: 80, lsh1Pct: 95 /* LSH1 float switch height, % of LT1 span */, coldGpm: 10, hotGpm: 10, drainGpmFull: 24,
   coldF: 55, hotF: 150, ambientF: 70,
   tankLidTravelS: 6, centLidTravelS: 4,
   lidValve: "detented", // "detented" (5/2 double solenoid: lid keeps moving when the coil drops) or "blocked" (closed-center 5/3)
@@ -224,6 +226,7 @@ export function createPlant(options = {}) {
     G._IO_EM_DI_10 = s.cent > 0.5;
     G._IO_EM_DI_11 = fieldLive;
     G._IO_EM_DI_12 = airOk;
+    G._IO_EM_DI_14 = f.lsh1Stuck ? true : !f.lsh1Fail && levelPct < cfg.lsh1Pct; // fail-safe: opens on high level or wire break
     G._IO_X1_AI_00 = lt;
     G._IO_X1_AI_01 = tt;
 
