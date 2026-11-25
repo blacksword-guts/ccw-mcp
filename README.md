@@ -168,6 +168,21 @@ Vault layout:
   reads use a throwaway copy (CCW's API rewrites PanelView files on open — see
   [docs](SKILLS/ccw-project-internals/SKILL.md)).
 
+## Virtual staging (simulator)
+
+Test a program before the panel is built or wired. `ccw-mcp/sim/` reads the CCW project from disk, compiles
+every POU (ST and ladder) into a virtual Micro850 that scans every 10 ms, and couples it to a plant model wired
+by physical I/O point. The browser UI shows the process live, acts as the operator panel, injects faults, forces
+I/O and runs commissioning scenarios. It does not replace a CCW Build.
+
+```powershell
+cd ccw-mcp
+npm run sim -- C:path	oSolution.ccwsln          # opens http://localhost:5180
+npm run sim:run -- C:path	oSolution.ccwsln      # headless scenarios, exit code 1 on failure
+```
+
+There is one plant model so far: the Sanitizer and Centrifuge panel (`sim/plants/sanitizer_centrifuge.mjs`).
+
 ## Architecture
 
 ```
@@ -183,7 +198,7 @@ MCP client ──stdio──► ccw-mcp/src/index.mjs
 ## Repository layout
 
 ```
-ccw-mcp/        the MCP server (src/, bridge/, test/)
+ccw-mcp/        the MCP server (src/, bridge/, test/) and the virtual staging simulator (sim/)
 SKILLS/         Claude skills: tool usage, ladder format, CCW internals, Micro800 CIP
 CLAUDE.md       working notes for Claude Code: commands, conventions, gotchas
 ```

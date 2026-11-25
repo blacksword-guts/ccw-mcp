@@ -4,6 +4,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 ### Added
+- Virtual staging simulator (`ccw-mcp/sim/`, `npm run sim`, `npm run sim:run`): reads a CCW project, compiles
+  its ST and ladder POUs (IEC ST parser, library FBs TON/TOF/TP/RTO/R_TRIG/F_TRIG/SR/RS/CTU/CTD, user FBs) into a
+  virtual Micro850, and runs it against a plant model wired by physical I/O. Browser UI with a live process
+  graphic, operator panel, fault injection, I/O forcing, trends, variables, setpoint editing and an offline
+  program check (unknown names, type mismatches). Headless commissioning scenarios with safety invariants.
+  First plant model: Sanitizer and Centrifuge panel.
 - `ccw_export_vault`: exports the controller project as an Obsidian vault of linked Markdown (POUs with
   linked rungs, tags, I/O, locals, HMI tags, maps of content, findings). Regeneration keeps user notes,
   never overwrites hand-written pages, and reports stale pages instead of deleting them.
