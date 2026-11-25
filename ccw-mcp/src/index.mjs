@@ -17,6 +17,7 @@ import { addEntry, listEntries, updateEntry, refreshIndex } from "./logbook.mjs"
 import { listSummaries, setSummaries } from "./summaries.mjs";
 import { buildSite } from "./docsite.mjs";
 import { deployRailway, loadDocsConfig, saveDocsConfig } from "./deploy.mjs";
+import { summarizeHmi, unknownScreenTags } from "./hmi.mjs";
 
 const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
 
@@ -179,7 +180,7 @@ PROJECT EDITS (via CCW Automation Interface bridge; ~20 s each; auto-backup firs
   ccw_write_pou                        create/replace a POU from ST or LD source text
   ccw_import_pou                       import a native POU XML file
   ccw_delete_pou
-  ccw_hmi_info                         PanelView 800 app: comms, HMI tags -> PLC addresses, screens
+  ccw_hmi_info                         PanelView 800 app: comms, HMI tags -> PLC addresses, screens + objects + tag bindings
   ccw_backup / ccw_list_backups
 DOCUMENTATION
   ccw_export_vault                     project -> Obsidian vault of linked Markdown (POUs, tags, I/O, data types, HMI); keeps your notes on regenerate
@@ -435,22 +436,7 @@ tool("ccw_delete_pou", "Delete a POU from the controller project. Backs up first
   ...solutionArg, pou: z.string(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `delete-pou-${a.pou}`, () => runBridge("delete-pou", resolveSolution(a.solution), { pou: a.pou })));
 
-function summarizeHmi(data) {
-  const out = { platform: null, comms: [], tags: [], other: [] };
-  const walk = (n, depth = 0) => {
-    if (!n || typeof n !== "object") return;
-    const p = n.props || {};
-    if (p.PlatformType) out.platform = { type: p.PlatformType, version: p.PlatformVersion, software: p.SoftwareVersion };
-    if (p.protocol) out.comms.push({ protocol: p.protocol });
-    if (p.Device_Name) out.comms.push({ device: p.Device_Name, model: p.Device_ModelInfo_Model });
-    if (p["Tag Name"]) out.tags.push({ name: p["Tag Name"], controller: p.Controller || null, address: p.Address || null, dataType: p["Data Type"], access: p.Access, description: p.Description || null });
-    if (Array.isArray(n.children)) n.children.forEach((ch) => walk(ch, depth + 1));
-  };
-  walk(data);
-  return out;
-}
-
-tool("ccw_hmi_info", "PanelView 800 application data via the Automation Interface: platform, controller comms, and HMI tags with the PLC address each one points to. raw=true returns the full property tree (large).", {
+tool("ccw_hmi_info", "PanelView 800 application data via the Automation Interface: platform, controller comms, HMI tags with the PLC address each one points to, and screens (user screens + diagnostics/alarm banner) with their objects: inferred type, position/size, text, function key and tag bindings. raw=true returns the full property tree (large).", {
   ...solutionArg, raw: z.boolean().optional(), depth: z.number().int().optional(),
 }, async (a) => {
   const res = await runBridge("hmi-dump", resolveSolution(a.solution), { depth: a.depth ?? (a.raw ? 6 : 12) });
@@ -459,7 +445,8 @@ tool("ccw_hmi_info", "PanelView 800 application data via the Automation Interfac
   const c = ctx(a.solution);
   const names = new Set(c.db.variables.flatMap((v) => [v.name.toLowerCase(), v.alias?.toLowerCase()]).filter(Boolean));
   s.tags = s.tags.map((t) => ({ ...t, plcVariableExists: t.address ? names.has(t.address.toLowerCase().split(/[.[]/)[0]) : null }));
-  return { chaFile: res.ChaFilePath, ...s };
+  const unknownTags = unknownScreenTags(s);
+  return { chaFile: res.ChaFilePath, ...s, ...(unknownTags.length ? { screenTagsNotInHmi: unknownTags } : {}) };
 });
 
 async function exportVault(c, dir, includeHmi) {

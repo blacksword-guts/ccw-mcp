@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 ### Added
+- `ccw_hmi_info` now returns `screens`: each PanelView screen (user screens by number, plus the Diagnostics
+  and Alarm Banner system screens) with its objects - inferred type, position/size, text, function key and tag
+  bindings (tag properties and tags embedded in text) - and `screenTagsNotInHmi` for bindings to undefined HMI
+  tags. Parsing moved to `src/hmi.mjs` with unit tests.
 - Virtual staging simulator (`ccw-mcp/sim/`, `npm run sim`, `npm run sim:run`): reads a CCW project, compiles
   its ST and ladder POUs (IEC ST parser, library FBs TON/TOF/TP/RTO/R_TRIG/F_TRIG/SR/RS/CTU/CTD, user FBs) into a
   virtual Micro850, and runs it against a plant model wired by physical I/O. Browser UI with a live process
