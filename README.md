@@ -179,6 +179,7 @@ I/O and runs commissioning scenarios. It does not replace a CCW Build.
 cd ccw-mcp
 npm run sim -- C:path	oSolution.ccwsln          # opens http://localhost:5180
 npm run sim:run -- C:path	oSolution.ccwsln      # headless scenarios, exit code 1 on failure
+npm run sim:export -- C:path	oSolution.ccwsln   # one shareable HTML file (no server, no CCW needed to view)
 ```
 
 There is one plant model so far: the Sanitizer and Centrifuge panel (`sim/plants/sanitizer_centrifuge.mjs`).

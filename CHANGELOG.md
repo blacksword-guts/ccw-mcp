@@ -9,7 +9,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   virtual Micro850, and runs it against a plant model wired by physical I/O. Browser UI with a live process
   graphic, operator panel, fault injection, I/O forcing, trends, variables, setpoint editing and an offline
   program check (unknown names, type mismatches). Headless commissioning scenarios with safety invariants.
-  First plant model: Sanitizer and Centrifuge panel.
+  First plant model: Sanitizer and Centrifuge panel. `npm run sim:export` writes a single self-contained HTML
+  snapshot to share (no server or CCW needed to view).
 - `ccw_export_vault`: exports the controller project as an Obsidian vault of linked Markdown (POUs with
   linked rungs, tags, I/O, locals, HMI tags, maps of content, findings). Regeneration keeps user notes,
   never overwrites hand-written pages, and reports stale pages instead of deleting them.

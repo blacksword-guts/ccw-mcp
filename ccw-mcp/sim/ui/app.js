@@ -16,14 +16,15 @@ const cls = (node, name, on) => node && node.classList.toggle(name, !!on);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 let bundle, plantModule, meta, ses, stamp = 0;
+// A static snapshot (npm run sim:export) embeds the project; otherwise the local server serves it.
+const STATIC = document.getElementById("bundle-data");
 let speed = 1, lastTs = null, tab = "events";
 const angles = { pump: 0, blower: 0, drum: 0 };
 let lastSlow = 0, shownEvents = -1;
 
 // ------------------------------------------------------------------ load
 async function load(first) {
-  const r = await fetch("/api/project");
-  const data = await r.json();
+  const data = STATIC ? JSON.parse(STATIC.textContent) : await (await fetch("/api/project")).json();
   if (data.error) throw new Error(data.error);
   bundle = data;
   plantModule = pickPlant(bundle);
@@ -32,11 +33,11 @@ async function load(first) {
   const oldCfg = ses?.plant.cfg;
   ses = createSession(bundle, plantModule, { plant: oldCfg ? { ...oldCfg } : undefined });
   if (oldFaults) Object.assign(ses.plant.faults, oldFaults);
-  stamp = (await (await fetch("/api/stamp")).json()).stamp;
+  if (!STATIC) stamp = (await (await fetch("/api/stamp")).json()).stamp;
   $("reloadDot").classList.add("hidden");
   $("projName").textContent = bundle.name;
   document.title = `Virtual staging · ${bundle.name}`;
-  $("projSub").textContent = `${bundle.pous.filter((p) => p.type === "program").length} programs, ${bundle.pous.filter((p) => p.type !== "program").length} FBs, ${bundle.globals.length} globals · plant model: ${meta.title} · ${bundle.solutionPath}`;
+  $("projSub").textContent = (STATIC ? `Snapshot exported ${bundle.exportedAt ?? bundle.loadedAt} · ` : "") + `${bundle.pous.filter((p) => p.type === "program").length} programs, ${bundle.pous.filter((p) => p.type !== "program").length} FBs, ${bundle.globals.length} globals · plant model: ${meta.title} · ${bundle.solutionPath}`;
   buildStatic();
   if (!first) ses.log("info", "Project reloaded from disk");
 }
@@ -74,8 +75,10 @@ function buildStatic() {
   for (const p of meta.io) {
     const exists = ses.plc.has(p.tag);
     const fcb = el("input", { type: "checkbox", title: "Force this point", onchange: (e) => {
-      if (e.target.checked) { const cur = ses.plc.get(p.tag); ses.force(p.tag, p.analog ? Number(prompt(`Force ${p.tag} to (raw value):`, cur)) : !cur); }
-      else ses.force(p.tag, null);
+      const cur = ses.plc.get(p.tag);
+      if (!e.target.checked) ses.force(p.tag, null);
+      else if (!p.analog) ses.force(p.tag, !cur);
+      else editInline($(`iov-${p.tag}`), cur, (v) => ses.force(p.tag, v), () => { e.target.checked = false; });
     } });
     io.append(el("tr", { id: `io-${p.tag}` }, el("td", { class: "mono" }, p.point), el("td", { class: "mono" }, p.tag + (exists ? "" : " (missing)")), el("td", {}, p.label), el("td", { class: "v", id: `iov-${p.tag}` }, ""), el("td", {}, fcb)));
   }
@@ -135,6 +138,7 @@ $("btnStep").addEventListener("click", () => { setSpeed(0); ses.advance(ses.scan
 $("btnCold").addEventListener("click", () => { ses.reset("cold"); syncInputs(); });
 $("btnPower").addEventListener("click", () => { ses.reset("power"); syncInputs(); });
 $("btnReload").addEventListener("click", () => load(false).catch(showError));
+if (STATIC) $("btnReload").classList.add("hidden");
 $("btnAck").addEventListener("click", () => { ses.plant.pressAck(400); ses.log("info", "ACK pushbutton"); });
 $("btnEstop").addEventListener("click", () => { const p = !ses.plant.estopPressed; ses.plant.setEstop(p); ses.log(p ? "warning" : "info", p ? "E-stop pressed" : "E-stop pulled out (press ACK to reset SR1)"); });
 $("autoOp").addEventListener("change", (e) => { ses.autoOperator = e.target.checked ? plantModule.createAutoOperator() : null; ses.log("info", `Auto operator ${e.target.checked ? "on" : "off"}`); });
@@ -307,7 +311,7 @@ function renderAlarms() {
 function fmtVal(v) { return typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(3)) : v && typeof v === "object" ? "{FB}" : String(v); }
 function renderIo() {
   for (const p of meta.io) {
-    const c = $(`iov-${p.tag}`); if (!c) continue;
+    const c = $(`iov-${p.tag}`); if (!c || c === editing) continue;
     const v = ses.plc.get(p.tag);
     c.textContent = p.analog ? `${v}  (${p.dir === "in" ? ((v || 0) / 1000).toFixed(2) + " mA" : ((v || 0) / 1000).toFixed(2) + " V"})` : fmtVal(v);
     cls(c, "true", v === true);
@@ -326,14 +330,32 @@ function renderVars(rebuild) {
     tb.replaceChildren(...names.map((x) => el("tr", {}, el("td", { class: "mono" }, x.name), el("td", { class: "mono muted" }, x.type),
       el("td", { class: "v", "data-var": x.name, title: x.global ? "click to write" : "", onclick: x.global ? () => writeVar(x) : null }, ""))));
   }
-  for (const td of tb.querySelectorAll("td[data-var]")) { const v = ses.plc.get(td.dataset.var); td.textContent = fmtVal(v); cls(td, "true", v === true); }
+  for (const td of tb.querySelectorAll("td[data-var]")) { if (td === editing) continue; const v = ses.plc.get(td.dataset.var); td.textContent = fmtVal(v); cls(td, "true", v === true); }
 }
 function writeVar(x) {
   const cur = ses.plc.get(x.name);
   if (typeof cur === "boolean") { ses.plc.set(x.name, !cur); ses.log("info", `Wrote ${x.name} = ${!cur}`); return; }
-  const v = prompt(`Write ${x.name} (${x.type})${x.type === "TIME" ? " in ms" : ""}:`, cur);
-  if (v == null || v === "") return;
-  ses.plc.set(x.name, Number(v)); ses.log("info", `Wrote ${x.name} = ${v}`);
+  const td = document.querySelector(`td[data-var="${x.name}"]`);
+  editInline(td, cur, (v) => { ses.plc.set(x.name, v); ses.log("info", `Wrote ${x.name} = ${v}${x.type === "TIME" ? " ms" : ""}`); });
+}
+
+/** Replaces a cell's text with a number box; Enter or leaving the box applies, Escape cancels. */
+let editing = null;
+function editInline(cell, current, apply, cancel) {
+  if (!cell) return;
+  const inp = el("input", { type: "number", step: "any", value: current, style: "width:110px", "aria-label": "New value" });
+  editing = cell;
+  cell.replaceChildren(inp);
+  inp.focus(); inp.select();
+  let done = false;
+  const finish = (ok) => {
+    if (done) return; done = true; editing = null;
+    const v = Number(inp.value);
+    if (ok && inp.value !== "" && Number.isFinite(v)) apply(v); else cancel?.();
+    cell.textContent = "";
+  };
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
+  inp.addEventListener("blur", () => finish(true));
 }
 
 function renderTrend() {
@@ -366,6 +388,7 @@ function renderTrend() {
 
 let stampBusy = false, lastStamp = 0;
 async function pollStamp() {
+  if (STATIC) return;
   if (stampBusy || performance.now() - lastStamp < 3000) return;
   stampBusy = true; lastStamp = performance.now();
   try { const s = (await (await fetch("/api/stamp")).json()).stamp; cls($("reloadDot"), "hidden", !(s > stamp)); } catch { /* server stopped */ }
