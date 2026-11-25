@@ -4,6 +4,11 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 ### Added
+- PanelView screen editor (`ccw-mcp/hmi-editor/`, `npm run hmi:edit`): browser canvas at the panel's exact
+  size with drag, resize, grid snap, align/distribute, copy/paste, undo/redo; property panel generated from CCW's
+  own object schema (enums, colors, tag pickers, states); HMI tag management incl. bulk creation from PLC
+  variables; Check (dry run) and Save to CCW with backup and read-back; drafts survive a refresh; previews of
+  CCW's built-in symbols. Bridge `hmi-apply` now upserts tags and supports `deleteTags` / `deleteScreens`.
 - `ccw_hmi_write`: creates PanelView 800 tags (external tags linked to PLC variables, memory tags) and screens
   with objects (push buttons, numeric/string displays, bar graphs, gauges, multistate indicators, built-in
   images, text, shapes ...) through the Automation Interface. Edits and saves a throwaway HMI copy, then copies

@@ -178,12 +178,30 @@ I/O and runs commissioning scenarios. It does not replace a CCW Build.
 
 ```powershell
 cd ccw-mcp
-npm run sim -- C:path	oSolution.ccwsln          # opens http://localhost:5180
-npm run sim:run -- C:path	oSolution.ccwsln      # headless scenarios, exit code 1 on failure
-npm run sim:export -- C:path	oSolution.ccwsln   # one shareable HTML file (no server, no CCW needed to view)
+npm run sim -- C:\path\to\Solution.ccwsln          # opens http://localhost:5180
+npm run sim:run -- C:\path\to\Solution.ccwsln      # headless scenarios, exit code 1 on failure
+npm run sim:export -- C:\path\to\Solution.ccwsln   # one shareable HTML file (no server, no CCW needed to view)
 ```
 
 There is one plant model so far: the Sanitizer and Centrifuge panel (`sim/plants/sanitizer_centrifuge.mjs`).
+
+## PanelView screen editor
+
+A browser editor for the PanelView 800 screens of a CCW project: drag objects onto an exact-size canvas
+(800×600 on a T10), snap to the screen grid, edit every property CCW exposes, bind objects to HMI tags, create
+HMI tags from PLC variables in bulk, then save straight into the project. It reads and writes through CCW's
+Automation Interface (the same path as `ccw_hmi_write`): every save takes a backup, writes the changed screens
+and tags, and reloads what CCW actually stored. Built-in CCW symbols are previewed from the local CCW install.
+
+```powershell
+cd ccw-mcp
+npm run hmi:edit -- C:\path\to\Solution.ccwsln       # opens http://localhost:5181
+```
+
+Close the solution in CCW before loading or saving, and Build in CCW afterwards. **Check** applies the changes
+in memory through CCW's API and reports errors without saving. Unsaved edits survive a page refresh.
+Limits: custom images can't be imported (add them in CCW once, then use them by name); the alarm banner and
+diagnostics screens are view-only; the number of states per object is fixed by CCW.
 
 ## Architecture
 
@@ -200,7 +218,7 @@ MCP client ──stdio──► ccw-mcp/src/index.mjs
 ## Repository layout
 
 ```
-ccw-mcp/        the MCP server (src/, bridge/, test/) and the virtual staging simulator (sim/)
+ccw-mcp/        the MCP server (src/, bridge/, test/), the virtual staging simulator (sim/) and the PanelView editor (hmi-editor/)
 SKILLS/         Claude skills: tool usage, ladder format, CCW internals, Micro800 CIP
 CLAUDE.md       working notes for Claude Code: commands, conventions, gotchas
 ```

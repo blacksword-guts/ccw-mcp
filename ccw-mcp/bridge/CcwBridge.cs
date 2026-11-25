@@ -598,6 +598,11 @@ static class Commands
             if (screens == null) screens = c as RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreenManager;
         }
         var res = new Dictionary<string, object> { { "projectClass", gt.GetType().FullName }, { "tree", tree } };
+        var settings = FindGt<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalSettingManager>(gt) as RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase;
+        if (settings != null)
+        {
+            try { res["appImages"] = StrList(settings.GetProperty("AppImageList")); res["systemImages"] = StrList(settings.GetProperty("SystemImageList")); } catch { }
+        }
         if (Bool(a, "probeDevices", false))
         {
             if (screens == null) { res["devices"] = "no IGraphicTerminalScreenManager among the project's children"; return res; }
@@ -612,7 +617,7 @@ static class Commands
                     var dev = scr.CreatePanelDevice(kind);
                     var tb = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)dev;
                     var kids = new List<object>();
-                    try { foreach (var c in tb.EnumChildren()) kids.Add(new Dictionary<string, object> { { "class", c.GetType().Name }, { "interfaces", GtInterfaces(c) }, { "props", PropList(c, false) } }); } catch { }
+                    try { foreach (var c in tb.EnumChildren()) kids.Add(new Dictionary<string, object> { { "class", c.GetType().Name }, { "interfaces", GtInterfaces(c) }, { "props", PropList(c, true) } }); } catch { }
                     devices[kind.ToString()] = new Dictionary<string, object> { { "class", dev.GetType().Name }, { "interfaces", GtInterfaces(dev) }, { "props", PropList(tb, true) }, { "children", kids } };
                 }
                 catch (Exception ex) { devices[kind.ToString()] = "<error: " + string.Join(" | ", Program.Describe(ex)) + ">"; }
@@ -682,6 +687,16 @@ static class Commands
         }
     }
 
+    static RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase FindByName(IEnumerable<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase> items, string prop, string name)
+    {
+        if (string.IsNullOrEmpty(name) || items == null) return null;
+        foreach (var it in items)
+        {
+            try { if (string.Equals(Convert.ToString(it.GetProperty(prop)), name, StringComparison.OrdinalIgnoreCase)) return it; } catch { }
+        }
+        return null;
+    }
+
     static List<string> StrList(object v)
     {
         var e = v as IEnumerable;
@@ -710,16 +725,38 @@ static class Commands
             try { res["appImages"] = StrList(settings.GetProperty("AppImageList")); res["systemImages"] = StrList(settings.GetProperty("SystemImageList")); } catch { }
         }
 
+        // Deletions first, so a deleted name can be re-created in the same call.
+        foreach (var o in List(a, "deleteTags"))
+        {
+            var name = Convert.ToString(o);
+            var hit = FindByName(((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)ext).EnumChildren(), "Tag Name", name);
+            if (hit != null && ext.DeleteExternalTag((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalExternalTag)hit)) { done.Add("deleted external tag " + name); continue; }
+            hit = FindByName(((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)mem).EnumChildren(), "Tag Name", name);
+            if (hit != null && mem.DeleteMemoryTag((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalMemoryTag)hit)) { done.Add("deleted memory tag " + name); continue; }
+            errors.Add("deleteTags: no external/memory tag named " + name);
+        }
+        foreach (var o in List(a, "deleteScreens"))
+        {
+            var name = Convert.ToString(o);
+            var hit = FindByName(((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)scrMgr).EnumChildren(), "Name", name) as RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreen;
+            if (hit != null && scrMgr.DeleteScreen(hit)) done.Add("deleted screen " + name);
+            else errors.Add("deleteScreens: no user screen named " + name);
+        }
+
+        // Tags are upserted by "Tag Name": an existing tag is updated in place, otherwise one is created.
         int i = 0;
         foreach (var o in List(a, "externalTags"))
         {
             var d = (Dictionary<string, object>)o; var where = "externalTags[" + (i++) + "]";
             try
             {
-                var tag = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)ext.CreateExternalTag();
+                var props = Dict(d, "props");
+                var tag = FindByName(((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)ext).EnumChildren(), "Tag Name", Str(props, "Tag Name", null));
+                bool created = tag == null;
+                if (created) tag = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)ext.CreateExternalTag();
                 if (!res.ContainsKey("externalTagSchema")) res["externalTagSchema"] = PropList(tag, true);
-                SetGtProps(tag, Dict(d, "props"), where, errors);
-                done.Add(where + " " + Convert.ToString(tag.GetProperty("Tag Name")));
+                SetGtProps(tag, props, where, errors);
+                done.Add(where + (created ? " created " : " updated ") + Convert.ToString(tag.GetProperty("Tag Name")));
             }
             catch (Exception ex) { errors.Add(where + ": " + string.Join(" | ", Program.Describe(ex))); }
         }
@@ -729,10 +766,13 @@ static class Commands
             var d = (Dictionary<string, object>)o; var where = "memoryTags[" + (i++) + "]";
             try
             {
-                var tag = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)mem.CreateMemoryTag();
+                var props = Dict(d, "props");
+                var tag = FindByName(((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)mem).EnumChildren(), "Tag Name", Str(props, "Tag Name", null));
+                bool created = tag == null;
+                if (created) tag = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)mem.CreateMemoryTag();
                 if (!res.ContainsKey("memoryTagSchema")) res["memoryTagSchema"] = PropList(tag, true);
-                SetGtProps(tag, Dict(d, "props"), where, errors);
-                done.Add(where + " " + Convert.ToString(tag.GetProperty("Tag Name")));
+                SetGtProps(tag, props, where, errors);
+                done.Add(where + (created ? " created " : " updated ") + Convert.ToString(tag.GetProperty("Tag Name")));
             }
             catch (Exception ex) { errors.Add(where + ": " + string.Join(" | ", Program.Describe(ex))); }
         }

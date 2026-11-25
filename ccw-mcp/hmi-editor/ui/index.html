@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PanelView editor</title>
+<link rel="stylesheet" href="/hmi-editor/ui/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="title">PanelView editor <span id="projName" class="muted">loading…</span></div>
+    <div class="sub" id="projSub">Edits the PanelView 800 screens of a CCW project. Close the solution in CCW before loading or saving.</div>
+  </div>
+  <div class="tools" role="toolbar" aria-label="Edit">
+    <button id="btnUndo" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
+    <button id="btnRedo" title="Redo (Ctrl+Y)" disabled>↷ Redo</button>
+    <label class="chk" title="Snap moves and resizes to the screen grid (hold Alt to move freely)"><input type="checkbox" id="chkSnap" checked> Snap</label>
+    <label class="chk"><input type="checkbox" id="chkGrid" checked> Grid</label>
+    <select id="selZoom" title="Zoom" aria-label="Zoom">
+      <option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="fit">Fit</option>
+    </select>
+  </div>
+  <div class="actions">
+    <span id="dirtyBadge" class="badge hidden">unsaved</span>
+    <button id="btnLoad" title="Read the screens and tags from the CCW project (~20 s)">Load from CCW</button>
+    <button id="btnCheck" title="Apply the changes in memory through CCW's API and report errors - nothing is saved">Check</button>
+    <button id="btnSave" class="primary" title="Back up the project, write the changed screens and tags, then reload (Ctrl+S)">Save to CCW</button>
+  </div>
+</header>
+
+<div id="busy" class="busy hidden"><span class="spinner"></span><span id="busyText">Working…</span></div>
+
+<main class="layout">
+  <aside class="left">
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="screens" class="on">Screens</button>
+      <button role="tab" data-tab="tags">Tags</button>
+    </nav>
+    <section id="tab-screens" class="tabpane">
+      <div class="sectionhead"><h3>Screens</h3><span>
+        <button id="btnNewScreen" class="small" title="New screen">+ New</button>
+        <button id="btnDupScreen" class="small" title="Duplicate this screen">Duplicate</button>
+        <button id="btnDelScreen" class="small danger" title="Delete this screen">Delete</button></span></div>
+      <ul id="screenList" class="list"></ul>
+      <div class="sectionhead"><h3>Add object</h3></div>
+      <div id="palette" class="palette"><p class="muted">Object types load from CCW after the first load.</p></div>
+    </section>
+    <section id="tab-tags" class="tabpane hidden">
+      <div class="sectionhead"><h3>HMI tags</h3><button id="btnNewTag" class="small">+ Tag</button></div>
+      <div class="addtag">
+        <input id="tagFilter" placeholder="PLC variables, e.g. VAR_HMI_" aria-label="Filter PLC variables">
+        <button id="btnAddMatching" class="small" title="Create an HMI tag for every PLC variable matching the filter that has none yet">Add matching</button>
+      </div>
+      <ul id="tagList" class="list tags"></ul>
+      <div id="tagForm" class="form hidden"></div>
+    </section>
+  </aside>
+
+  <section class="center">
+    <div class="canvasbar">
+      <span id="screenTitle" class="mono"></span>
+      <span class="muted" id="cursorPos"></span>
+      <label class="muted">Preview state <select id="selState"><option value="0">1</option><option value="1">2</option><option value="2">3</option><option value="3">4</option><option value="4">5</option></select></label>
+    </div>
+    <div id="scroller" class="scroller">
+      <div id="screenWrap" class="screenwrap">
+        <div id="screen" class="screen" tabindex="0" aria-label="Screen canvas"></div>
+      </div>
+      <div id="empty" class="empty">
+        <h2>No HMI loaded yet</h2>
+        <p>Close this solution in CCW, then load its PanelView application.</p>
+        <button id="btnLoad2" class="primary">Load from CCW</button>
+      </div>
+    </div>
+    <div id="issues" class="issues"></div>
+  </section>
+
+  <aside class="right">
+    <div id="props" class="props"><p class="muted">Select an object.</p></div>
+  </aside>
+</main>
+
+<dialog id="resultDlg">
+  <h3 id="resultTitle">Result</h3>
+  <div id="resultBody"></div>
+  <form method="dialog"><button class="primary">Close</button></form>
+</dialog>
+
+<script type="module" src="/hmi-editor/ui/app.js"></script>
+</body>
+</html>
