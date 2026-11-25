@@ -108,7 +108,8 @@ function build(t) {
     const p = allPous.find((x) => x.Name.toLowerCase() === name.toLowerCase());
     if (!p) return null;
     const params = libParams.filter((x) => x.RefPOUs === p.RefPOUs).sort((a, b) => a.Order - b.Order)
-      .map((x) => ({ name: x.Name, type: typeName(x.RefDefType), direction: parDir.get(x.RefParDirection) ?? x.RefParDirection, initialValue: x.InitValue ?? null, comment: x.SingleTextLine || null }));
+      // RefParamInstance 2 = FB instance: RefDefType is then a POU id (ids overlap with data types, e.g. 3 = R_TRIG / DINT).
+      .map((x) => ({ name: x.Name, type: x.RefParamInstance === 2 ? (pouById.get(x.RefDefType)?.Name ?? typeName(x.RefDefType)) : typeName(x.RefDefType), direction: parDir.get(x.RefParDirection) ?? x.RefParDirection, initialValue: x.InitValue ?? null, comment: x.SingleTextLine || null }));
     return { name: p.Name, kind: pouTypes.get(p.RefPOUtype), user: !!p.RefResource, comment: p.Comment || p.SingleTextLine || null, params };
   };
 

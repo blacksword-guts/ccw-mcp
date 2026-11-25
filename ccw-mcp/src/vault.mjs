@@ -217,6 +217,23 @@ export function buildVault(model) {
     });
   }
 
+  // ---------- user data types ----------
+  const dataTypes = model.dataTypes ?? [];
+  for (const d of dataTypes) {
+    const lines = [`# ${d.name}`, "", `**${d.class ?? "data type"}**${d.baseType ? ` of \`${d.baseType}\`` : ""}`, ""];
+    if (d.comment) lines.push(`> ${d.comment}`, "");
+    if (d.fields?.length) {
+      lines.push("## Fields", "", "| Field | Type | Comment |", "|---|---|---|", ...d.fields.map((f) => `| ${mdCell(f.name)} | ${mdCell(f.type)} | ${mdCell(f.comment ?? "")} |`), "");
+    }
+    if (d.elementType) lines.push(`**Elements:** \`${d.elementType}\` · **Bounds:** ${(d.dimensions ?? []).map(([a, b]) => `[${a}..${b}]`).join(" ") || "?"}`, "");
+    const users = [
+      ...model.globals.filter((v) => String(v.type).toLowerCase() === d.name.toLowerCase()).map((v) => link(globalPage(v), v.name)),
+      ...model.pous.flatMap((p) => p.locals.filter((l) => String(l.type).toLowerCase() === d.name.toLowerCase()).map((l) => link(localPage(p.name, l), `${p.name}.${l.name}`))),
+    ];
+    lines.push("## Used by", "", users.length ? users.map((u) => `- ${u.replace("\\|", "|")}`).join("\n") : "_No variables of this type._", "");
+    pages.set(`DataTypes/${safeName(d.name)}`, { frontmatter: { type: "data_type", class: d.class, users: users.length, tags: ["ccw/data-type"] }, body: lines.join("\n") });
+  }
+
   // ---------- maps of content ----------
   const io = model.globals.filter((v) => v.kind === "io");
   const tags = model.globals.filter((v) => v.kind !== "io" && v.kind !== "system");
@@ -246,6 +263,13 @@ export function buildVault(model) {
         return `| ${link(globalPage(v))} | ${mdCell(v.type)} | ${u.filter((x) => x.write).length} | ${u.filter((x) => !x.write).length} | ${mdCell(v.comment ?? "")} |`;
       }), ""].join("\n"),
   });
+  if (dataTypes.length) {
+    pages.set("Data Types", {
+      frontmatter: { type: "moc", tags: ["ccw/moc"] },
+      body: ["# User data types", "", "| Type | Class | Comment |", "|---|---|---|",
+        ...dataTypes.map((d) => `| ${link(`DataTypes/${safeName(d.name)}`)} | ${mdCell(d.class ?? "")} | ${mdCell(d.comment ?? "")} |`), ""].join("\n"),
+    });
+  }
   if (model.hmiTags) {
     pages.set("HMI Tags", {
       frontmatter: { type: "moc", tags: ["ccw/moc"] },
@@ -262,6 +286,7 @@ export function buildVault(model) {
       `- [[Programs]] - ${model.pous.length} POUs`,
       `- [[Tags]] - ${tags.length} global variables`,
       `- [[IO Map]] - ${io.length} I/O points (${io.filter((v) => usage.get(v.name)?.length).length} used)`,
+      ...(dataTypes.length ? [`- [[Data Types]] - ${dataTypes.length} user data types`] : []),
       ...(model.hmiTags ? [`- [[HMI Tags]] - ${model.hmiTags.length} PanelView tags`] : []),
       ...(model.logEntries?.length ? [`- [[Log]] - ${model.logEntries.length} logbook entries (${model.logEntries.filter((e) => e.status === "open").length} open)`] : []),
       ...(model.sources?.length ? [`- Knowledge base: ${model.sources.map((s) => plainLink(s.page)).join(" · ")}`] : []), "",
@@ -301,7 +326,7 @@ export function buildVault(model) {
 export function linkIndex(pages) {
   const idx = new Map();
   for (const [rel, p] of pages) {
-    if (!/^(POUs|Tags|IO|Locals|HMI)\//.test(rel)) continue;
+    if (!/^(POUs|Tags|IO|Locals|HMI|DataTypes)\//.test(rel)) continue;
     const note = rel.split("/").pop();
     idx.set(note.toLowerCase(), note);
     for (const a of p.frontmatter.aliases ?? []) idx.set(String(a).toLowerCase(), note);
@@ -317,6 +342,7 @@ const GRAPH = {
     { query: "path:Tags", color: { a: 1, rgb: 0xf0a020 } },
     { query: "path:Locals", color: { a: 1, rgb: 0x999999 } },
     { query: "path:HMI", color: { a: 1, rgb: 0xd94fd9 } },
+    { query: "path:DataTypes", color: { a: 1, rgb: 0x8a6fd1 } },
     { query: "path:Sources", color: { a: 1, rgb: 0x20b2c8 } },
     { query: "path:Log", color: { a: 1, rgb: 0xe0483c } },
   ],
@@ -346,7 +372,7 @@ export function writePage(dir, rel, fm, body) {
 }
 
 /** Folders (and root pages) owned by ccw_export_vault; Sources/ and Log/ belong to the KB and logbook. */
-const EXPORT_DIRS = ["POUs", "Tags", "IO", "Locals", "HMI"];
+const EXPORT_DIRS = ["POUs", "Tags", "IO", "Locals", "HMI", "DataTypes"];
 
 /** Writes pages into `dir`, preserving the notes section of existing generated pages. */
 export function writeVault(dir, pages) {

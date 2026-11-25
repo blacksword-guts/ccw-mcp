@@ -1,5 +1,6 @@
 \# CLAUDE.md
 
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 
 \## Project Identity
@@ -13,6 +14,20 @@ FC\_Washer is a PLC project that ties in with an HMI in software called CCW. The
 
 
 
+## Architecture
+
+`ccw-mcp/src/index.mjs` registers every MCP tool (zod schemas + `HELP` text) and dispatches to plain ES modules. Two very different paths:
+
+- **Offline read path (fast, no CCW needed):** `solution.mjs` finds/parses the `.ccwsln` -> `.acfproj` -> `PrjLibrary.accdb` and POU source files; `projectdb.mjs` reads the accdb (ISaGRAF 5 store) via `mdb-reader`; `ladder.mjs` parses `.stf` (QLD ladder text or ST) into rungs and name references. All `ccw_list_*`, `ccw_read_*`, cross-reference and I/O tools live here.
+- **Bridge write path (slow, Windows + CCW only):** `bridge.mjs` `runBridge()` checks the real CCW lock, stages a controller-only copy of the solution (gotcha 0/2), and spawns `bridge/CcwBridge.exe` (C# 5, x86, CCW Automation Interface). Protocol: JSON args on stdin, one `@@CCWBRIDGE@@{...}` result line on stdout. Every project write in `index.mjs` is wrapped in `writeOp` = backup -> bridge call -> auto `change` log entry.
+- **Live PLC:** `cip.mjs` is a self-contained EtherNet/IP/CIP client (symbolic Read/Write Tag, unconnected); no CCW involved.
+- **Vault / KB / logbook:** `vault.mjs` builds the Obsidian vault from the offline model (`buildVault` -> `writePage`, generated-block markers); `kb.mjs` ingests documents into `Sources/` and does BM25 search over the vault; `logbook.mjs` writes `Log/` entries. All three operate on the `<Solution>_Vault/` folder.
+- **Docs website:** the vault is the source of truth. `summaries.mjs` keeps AI summaries in each page's notes area (`> [!summary]` + `%% ccw-summary-of: <hash> %%`, hash of the generated block -> `stale` detection); `docsite.mjs` renders vault -> static site in `<Solution>_Docs/` (own tiny Markdown renderer, ladder strip, linked ST, `nav.js`/`search.js`, zero-dep `server.js`); `deploy.mjs` shells out to the Railway CLI. Intent: `docs/intent/generate-documentation.md`.
+
+Unit tests (`test/*.test.mjs`) are plain Node scripts (no framework) and need no CCW or project; `cip.test.mjs` runs against an in-process mock PLC. `test/smoke.mjs` is the only end-to-end test and needs a real solution (+ CCW for `--bridge`). CI (`.github/workflows/ci.yml`) runs `npm test` on Ubuntu + Windows, Node 22/24.
+
+
+
 \## Key Commands
 
 You make the commands. You are in charge of properly naming commands. Whenever you make a command, make a new entry under this header "## Key Commands" explain what the command is, how to use it, etc. Also provide a general help command.
@@ -22,10 +37,11 @@ You make the commands. You are in charge of properly naming commands. Whenever y
 Setup / maintenance (run in `ccw-mcp/`):
 | Command | What it does |
 |---|---|
-| `npm install` | install deps (`@modelcontextprotocol/sdk`, `mdb-reader`, `zod`) |
+| `npm install` | install deps (`@modelcontextprotocol/sdk`, `mdb-reader`, `pdfjs-dist` (pinned), `zod`) |
 | `npm run build:bridge` | compile `bridge/CcwBridge.exe` with the Windows csc.exe against installed CCW; copies `CCW.Shell.exe.config` next to it. Rerun after editing `CcwBridge.cs` or upgrading CCW |
 | `npm start` | run the MCP server on stdio (normally Claude Code starts it from `.mcp.json`) |
-| `npm test` | syntax check + unit tests (`test/ladder.test.mjs`, `test/cip.test.mjs` mock PLC) - no CCW project needed; what CI runs |
+| `npm test` | `npm run check` (node --check on every `src/*.mjs`) + unit tests `ladder`, `vault`, `kb`, `docsite`, `cip` (mock PLC) - no CCW project needed; what CI runs. New `src/` module -> add it to the `check` script |
+| `node test/<name>.test.mjs` | run one unit test file (e.g. `node test/kb.test.mjs`) |
 | `npm run test:smoke` | end-to-end test of all read-only tools against `FC_Washer.ccwsln` (or `CCW_SOLUTION`) |
 | `node test/smoke.mjs --bridge <copy>.ccwsln` | also exercises the write tools - **only on a copy** in a folder named like the solution |
 | `bridge\CcwBridge.exe <cmd> <sln>` | raw bridge; JSON args on stdin, `@@CCWBRIDGE@@{...}` on stdout (cmds in SKILLS/ccw-project-internals) |
@@ -47,6 +63,7 @@ MCP tools (all take optional `solution`, default env `CCW_SOLUTION`):
 | `ccw_datalog_config` | datalog sets |
 | `ccw_get_config {section}` / `ccw_set_config {section, values}` | controller settings via Automation Interface |
 | `ccw_create_variable` / `ccw_delete_variable` | global (no pou) or POU-local variables |
+| `ccw_create_variables {variables:[{name,type,modifier,...}], pou}` | bulk create in one bridge call (~20 s for 100+ vars); returns `created` + per-item `errors` |
 | `ccw_create_data_type {kind: struct\|array}` / `ccw_create_define` | user types / defines |
 | `ccw_export_pou {pou, file}` | POU -> native XML |
 | `ccw_write_pou {name, kind, language, body, variables, replace}` | create/replace POU from ST or LD text |
@@ -59,6 +76,9 @@ MCP tools (all take optional `solution`, default env `CCW_SOLUTION`):
 | `ccw_log_add {title, kind, summary, details, related, author, status}` | logbook entry in `Log/` (kinds: diagnosis, change, commissioning, maintenance, incident, note); diagnosis/incident start `open` |
 | `ccw_log_list {related, kind, status, since}` / `ccw_log_update {page, status, followUp}` | query entries / close or append follow-up |
 | `ccw_export_vault {dir, includeHmi}` | Obsidian vault of linked Markdown (default `<solution dir>/<Name>_Vault`, git-ignored). Generated block per page between `ccw-mcp:generated` markers; text below the end marker = user notes, kept on regenerate. Pages without markers are never overwritten; removed items are reported as `stale`, never deleted. `Index.md` lists findings |
+| `ccw_list_summaries {status, kinds, limit, maxChars}` | vault pages needing an AI summary (`todo` = missing + stale; locals only if in `kinds`; project `Index` last, with POU summaries as context) |
+| `ccw_set_summaries {summaries:[{page, summary}]}` | save summaries into vault pages (kept on regenerate, editable in Obsidian) |
+| `ccw_generate_documentation {out, refreshVault, deploy, railwayProject, railwayService, railwayEnvironment}` | refresh vault -> build static docs site (default `<solution dir>/<Name>_Docs`, git-ignored) -> `railway up` -> public URL. `deploy:false` = local build only (open `index.html` or `node server.js`). Deploy target + URL remembered in `<vault>/.ccw-mcp/docs.json` |
 | `ccw_ccw_status` / `ccw_open_in_ccw` | CCW running / solution locked; open GUI (build, download, online) |
 | `ccw_plc_discover` / `ccw_plc_identity` | find EtherNet/IP devices / identity of one |
 | `ccw_plc_list_tags` / `ccw_plc_read {tags, samples, intervalMs}` | live global variables |
@@ -117,6 +137,13 @@ You figure them out, once you figure them out. Write down under this header, wha
 17. **Zod strips unknown tool arguments.** A new per-call option (e.g. `log`) must be declared on every tool's schema or the handler never sees it.
 18. **Vaults made before the HMI cache** (`<vault>/.ccw-mcp/hmi-tags.json`) report all HMI pages as `stale` on a plain export. Run `ccw_export_vault {includeHmi:true}` once; later exports reuse the cache.
 19. **KB search is keyword-based (BM25), not semantic.** Rephrase with the words a manual would use (e.g. "privilege violation" rather than "access denied") if the first query misses.
+20. **The Automation Interface cannot set a global's initial value or comment, and ignores the `CreateVariable` modifier.** The bridge now applies the modifier (`Retain`) on the returned object. For defaults, load them in logic on the first scan (`IF NOT CFG_Defaults_Loaded THEN ... END_IF` in the *first* program, retained `CFG_` tags); put descriptions in the vault (notes area of each Tag page). POU locals / FB parameters *do* keep initial values and comments (they go through the XML import).
+21. **`ccw_write_pou {replace:true}` moves the POU to the end of the program order = scan order.** After replacing a program, re-import the ones that must run after it (e.g. an `IO_Outputs` program), then check `ccw_list_pous` `order`.
+22. **Plug-in / expansion modules cannot be added headlessly** (the AI only exposes module counts). Write logic against named raw tags (`AI_..._Raw`) mapped in one I/O program with the `_IO_Px_...` lines commented out, and add the modules in CCW. The raw tags double as simulation inputs.
+23. **Driving the server when its tools are gone (better than gotcha 14):** spawn it with the SDK client - `StdioClientTransport({command:"node", args:["ccw-mcp/src/index.mjs"], env:{CCW_SOLUTION}})` + `callTool(..., undefined, {timeout: 900000})` - so every tool keeps its backup / logging / staging behaviour. Use forward slashes in paths written through bash heredocs (backslashes get eaten).
+24. **No headless build, so verify ST offline:** a small ST interpreter that resolves every name and type class catches most build errors and lets you run the commissioning tests scan by scan. A working one lives in the Claude_Project_Test vault (`Design/Simulation/`). Simulate at a realistic scan time (10 ms), or pulse-based timing looks wrong.
+25. **Railway deploy needs the CLI and a one-time login by the user** (`npm i -g @railway/cli`, `railway login` opens a browser - Claude can't do it). The first deploy runs `railway up --new` from the docs folder (links it), then saves project/service/environment ids in `<vault>/.ccw-mcp/docs.json`; later deploys pass those ids, so the same URL is reused even if the folder moves. Never pass a path to `railway up` - `railway up .` in a linked folder fails with "prefix not found"; the command runs with cwd = docs folder. `--no-gitignore` is passed because the repo's `.gitignore` ignores `*_Docs/` and the CLI would otherwise upload nothing. The site is public (anyone with the link) and shows the controller IP, I/O map and logic.
+26. **Summaries go stale on purpose:** any change to a page's generated block (logic, comments, usage) marks its summary `stale`; adding log entries does not. Summaries in the published site are still shown - re-check them with `ccw_list_summaries {status:"stale"}`.
 
 
 

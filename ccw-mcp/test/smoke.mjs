@@ -56,12 +56,18 @@ await call("ccw_kb_list", { dir: vaultDir }, 200);
 const entry = await call("ccw_log_add", { dir: vaultDir, title: "Smoke test entry", kind: "diagnosis", summary: "Smoke test.", related: ["Main", "CFG_Purge_Duration"] }, 200);
 await call("ccw_log_list", { dir: vaultDir, related: "Main" }, 200);
 await call("ccw_log_update", { dir: vaultDir, page: JSON.parse(entry).page, status: "resolved", followUp: "done" }, 200);
+await call("ccw_list_summaries", { dir: vaultDir, limit: 2 }, 300);
+await call("ccw_set_summaries", { dir: vaultDir, summaries: [{ page: "Index", summary: "Smoke test overview." }] }, 200);
+const docsDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccw-smoke-docs-"));
+await call("ccw_generate_documentation", { dir: vaultDir, out: docsDir, deploy: false }, 300);
+fs.rmSync(docsDir, { recursive: true, force: true });
 fs.rmSync(vaultDir, { recursive: true, force: true });
 
 if (bridgeSln) {
   const s = { solution: bridgeSln };
   await call("ccw_get_config", { ...s, section: "tcpip" });
   await call("ccw_create_variable", { ...s, name: "MCP_Smoke_Global", type: "DINT", backup: false });
+  await call("ccw_create_variables", { ...s, backup: false, variables: [{ name: "MCP_Smoke_Bulk1", type: "BOOL" }, { name: "MCP_Smoke_Bulk2", type: "REAL", modifier: "Retain" }] });
   await call("ccw_write_pou", { ...s, name: "MCP_Smoke_ST", body: "Count := Count + 1;\nIF Count > 10 THEN Count := 0; END_IF;", variables: [{ name: "Count", type: "INT" }], replace: true, backup: false });
   await call("ccw_read_pou", { ...s, pou: "MCP_Smoke_ST" });
   await call("ccw_write_pou", { ...s, name: "MCP_Smoke_LD", language: "LD", replace: true, backup: false, variables: [{ name: "Run", type: "BOOL" }, { name: "Motor", type: "BOOL" }],
@@ -71,6 +77,8 @@ if (bridgeSln) {
   await call("ccw_delete_pou", { ...s, pou: "MCP_Smoke_ST", backup: false });
   await call("ccw_delete_pou", { ...s, pou: "MCP_Smoke_LD", backup: false });
   await call("ccw_delete_variable", { ...s, name: "MCP_Smoke_Global", backup: false });
+  await call("ccw_delete_variable", { ...s, name: "MCP_Smoke_Bulk1", backup: false });
+  await call("ccw_delete_variable", { ...s, name: "MCP_Smoke_Bulk2", backup: false });
 }
 
 await client.close();

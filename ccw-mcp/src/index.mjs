@@ -14,6 +14,9 @@ import { withSession, discover } from "./cip.mjs";
 import { buildVault, writeVault, linkIndex } from "./vault.mjs";
 import { ingestFile, search, listSources, KB_EXTENSIONS } from "./kb.mjs";
 import { addEntry, listEntries, updateEntry, refreshIndex } from "./logbook.mjs";
+import { listSummaries, setSummaries } from "./summaries.mjs";
+import { buildSite } from "./docsite.mjs";
+import { deployRailway, loadDocsConfig, saveDocsConfig } from "./deploy.mjs";
 
 const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
 
@@ -115,6 +118,8 @@ function projectModel(c) {
     controller: { catalog: c.db.configuration, ip: defaultIp(c), resource: c.db.resource?.name },
     pous,
     globals: c.db.variables.filter((v) => v.scope === "global" && v.kind !== "system"),
+    // GENERIC_DEVICE_* types are created by CCW for configured devices, not by the user.
+    dataTypes: c.db.dataTypes.filter((d) => d.user && !/^GENERIC_DEVICE/i.test(d.name)),
   };
 }
 
@@ -167,6 +172,7 @@ PROJECT (offline, fast - reads files directly)
 PROJECT EDITS (via CCW Automation Interface bridge; ~20 s each; auto-backup first; CCW must not have the solution open)
   ccw_get_config / ccw_set_config      controller settings (tcpip, serial, startup, memoryCard, ...)
   ccw_create_variable / ccw_delete_variable
+  ccw_create_variables                 many variables in one call (bulk)
   ccw_create_data_type                 structure or array type
   ccw_create_define                    #define-style constant
   ccw_export_pou                       POU -> CCW native XML
@@ -176,7 +182,10 @@ PROJECT EDITS (via CCW Automation Interface bridge; ~20 s each; auto-backup firs
   ccw_hmi_info                         PanelView 800 app: comms, HMI tags -> PLC addresses, screens
   ccw_backup / ccw_list_backups
 DOCUMENTATION
-  ccw_export_vault                     project -> Obsidian vault of linked Markdown (POUs, tags, I/O, HMI); keeps your notes on regenerate
+  ccw_export_vault                     project -> Obsidian vault of linked Markdown (POUs, tags, I/O, data types, HMI); keeps your notes on regenerate
+  ccw_list_summaries                   vault pages missing (or with stale) 1-2 sentence AI summaries, with context to write them
+  ccw_set_summaries                    save summaries into the vault (kept on regenerate, editable in Obsidian)
+  ccw_generate_documentation           vault -> static docs website (overview, summaries, full detail, search) -> deploy to Railway, returns URL
 KNOWLEDGE BASE (in the vault)
   ccw_kb_ingest          add PDF manuals / specs / sign-off sheets / notes (PDF text per page, original kept)
   ccw_kb_search          BM25 search across sources, logbook and project pages; returns [[Page#Section]] citations
@@ -357,7 +366,21 @@ tool("ccw_create_variable", "Create a global variable (omit pou) or a local vari
   backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `create-var-${a.name}`, () => runBridge("create-variable", resolveSolution(a.solution), a)));
 
-tool("ccw_delete_variable", "Delete a global variable (omit pou) or a POU's local variable. Does not edit logic that still references it.", {
+tool("ccw_create_variables", "Create many global (omit pou) or POU-local variables in one bridge call (~20 s total instead of ~20 s each). Items take the same fields as ccw_create_variable; per-item failures are reported, the rest are still created.", {
+  ...solutionArg,
+  pou: z.string().optional().describe("Default POU for items without their own pou"),
+  variables: z.array(z.object({
+    name: z.string(), type: z.string(), pou: z.string().optional(),
+    direction: z.enum(["Var", "VarInput", "VarOutput"]).optional(),
+    access: z.enum(["Read", "Write", "ReadWrite"]).optional(),
+    modifier: z.enum(["NonRetain", "Retain", "Constant"]).optional(),
+    dimensions: z.array(z.tuple([z.number().int(), z.number().int()])).optional(),
+    stringSize: z.number().int().optional(),
+  })).min(1),
+  backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
+}, (a) => writeOp(a, `create-vars-${a.variables.length}`, () => runBridge("create-variables", resolveSolution(a.solution), { pou: a.pou, variables: a.variables })));
+
+tool("ccw_delete_variable","Delete a global variable (omit pou) or a POU's local variable. Does not edit logic that still references it.", {
   ...solutionArg, name: z.string(), pou: z.string().optional(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `delete-var-${a.name}`, () => runBridge("delete-variable", resolveSolution(a.solution), a)));
 
@@ -439,16 +462,10 @@ tool("ccw_hmi_info", "PanelView 800 application data via the Automation Interfac
   return { chaFile: res.ChaFilePath, ...s };
 });
 
-tool("ccw_export_vault", "Write the controller project as an Obsidian vault of linked Markdown: one page per POU (rungs with [[links]] to every tag), global variable, I/O point, POU-local variable and (optionally) HMI tag, plus Index/Programs/Tags/IO Map pages and findings (unused tags, multiple writers, broken HMI bindings). Re-running updates generated sections and keeps the user's notes on each page. Does not modify the CCW project.", {
-  ...solutionArg,
-  dir: z.string().optional().describe("Vault folder. Default: <solution folder>/<SolutionName>_Vault"),
-  includeHmi: z.boolean().optional().describe("Also add PanelView tags (uses the bridge, ~35 s)"),
-}, async (a) => {
-  const c = ctx(a.solution);
-  const dir = vaultDirOf(c, a.dir);
+async function exportVault(c, dir, includeHmi) {
   const hmiCache = path.join(dir, ".ccw-mcp", "hmi-tags.json");
   let hmiTags;
-  if (a.includeHmi) {
+  if (includeHmi) {
     const res = await runBridge("hmi-dump", c.sol.path, { depth: 12 });
     hmiTags = summarizeHmi(res.Data).tags;
     fs.mkdirSync(path.dirname(hmiCache), { recursive: true });
@@ -459,7 +476,65 @@ tool("ccw_export_vault", "Write the controller project as an Obsidian vault of l
   const pages = buildVault({ ...projectModel(c), hmiTags, logEntries: listEntries(dir), sources: listSources(dir) });
   const stats = writeVault(dir, pages);
   if (fs.existsSync(path.join(dir, "Log"))) refreshIndex(dir);
-  return { vault: dir, pages: pages.size, hmiTags: hmiTags ? `${hmiTags.length}${a.includeHmi ? "" : " (cached from last includeHmi run)"}` : "not included", ...stats, open: "In Obsidian: Open folder as vault -> select this folder, then open Index.md (Graph view shows the links)." };
+  return { vault: dir, pages: pages.size, hmiTags: hmiTags ? `${hmiTags.length}${includeHmi ? "" : " (cached from last includeHmi run)"}` : "not included", ...stats };
+}
+
+tool("ccw_export_vault", "Write the controller project as an Obsidian vault of linked Markdown: one page per POU (rungs with [[links]] to every tag), global variable, I/O point, POU-local variable, user data type and (optionally) HMI tag, plus Index/Programs/Tags/IO Map pages and findings (unused tags, multiple writers, broken HMI bindings). Re-running updates generated sections and keeps the user's notes on each page. Does not modify the CCW project.", {
+  ...solutionArg,
+  dir: z.string().optional().describe("Vault folder. Default: <solution folder>/<SolutionName>_Vault"),
+  includeHmi: z.boolean().optional().describe("Also add PanelView tags (uses the bridge, ~35 s)"),
+}, async (a) => {
+  const c = ctx(a.solution);
+  return { ...(await exportVault(c, vaultDirOf(c, a.dir), a.includeHmi)), open: "In Obsidian: Open folder as vault -> select this folder, then open Index.md (Graph view shows the links)." };
+});
+
+// ---------- documentation website ----------
+tool("ccw_list_summaries", "Vault pages that need a short AI summary (for the documentation site): missing ones, and 'stale' ones whose logic/usage changed since the summary was written. Each item has compact page context to summarise from. Write 1-2 plain-language sentences per item (what it is / does on the machine, for a semi-technical reader) and save them with ccw_set_summaries. The project overview ('Index', listed last, gets the POU summaries as context) can be a short paragraph.", {
+  ...solutionArg,
+  status: z.enum(["todo", "missing", "stale", "ok", "all"]).optional().describe("Default todo = missing + stale"),
+  kinds: z.array(z.enum(["project", "pou", "io", "tag", "data_type", "hmi", "local"])).optional().describe("Default: everything except locals"),
+  limit: z.number().int().optional().describe("Items per call (default 40)"),
+  maxChars: z.number().int().optional().describe("Context characters per item (default 1200)"),
+  dir: z.string().optional().describe("Vault folder (default <solution folder>/<SolutionName>_Vault)"),
+}, (a) => {
+  const dir = vaultDirOf(ctx(a.solution), a.dir);
+  if (!fs.existsSync(path.join(dir, "Index.md"))) throw new Error(`No vault at ${dir} - run ccw_export_vault (or ccw_generate_documentation) first.`);
+  return listSummaries(dir, a);
+});
+
+tool("ccw_set_summaries", "Save AI summaries into vault pages (stored in each page's notes area, so they survive regeneration and can be edited in Obsidian). page = 'POUs/Main', 'IO/_IO_EM_DI_00', 'Index' (project overview) or a unique note name.", {
+  ...solutionArg,
+  summaries: z.array(z.object({ page: z.string(), summary: z.string() })).min(1),
+  dir: z.string().optional(),
+}, (a) => {
+  const res = setSummaries(vaultDirOf(ctx(a.solution), a.dir), a.summaries);
+  return { saved: res.filter((r) => !r.error).length, errors: res.filter((r) => r.error), results: res };
+});
+
+tool("ccw_generate_documentation", "Generate the project's documentation website and publish it: refreshes the vault (offline, fast), builds a static NestJS-style site from it (overview with project summary + findings, a page per program, FB, tag, I/O point, data type and HMI tag with its AI summary on top and full detail below, sidebar, search) and deploys it to Railway (Railway CLI, logged in), returning the public URL. Write summaries first with ccw_list_summaries / ccw_set_summaries; the result reports how many are missing or stale.", {
+  ...solutionArg,
+  dir: z.string().optional().describe("Vault folder (default <solution folder>/<SolutionName>_Vault)"),
+  out: z.string().optional().describe("Site folder (default <solution folder>/<SolutionName>_Docs)"),
+  refreshVault: z.boolean().optional().describe("Re-export the vault first (default true; HMI tags from the last includeHmi run)"),
+  deploy: z.boolean().optional().describe("Publish to Railway (default true); false = build locally only"),
+  railwayProject: z.string().optional().describe("Railway project ID to deploy to (remembered). Default: the one created on the first deploy"),
+  railwayService: z.string().optional().describe("Railway service name/ID (remembered)"),
+  railwayEnvironment: z.string().optional().describe("Railway environment (remembered)"),
+}, async (a) => {
+  const c = ctx(a.solution);
+  const dir = vaultDirOf(c, a.dir);
+  const t0 = Date.now();
+  const vault = a.refreshVault === false ? null : await exportVault(c, dir, false);
+  const cfg = loadDocsConfig(dir);
+  const out = vaultDirOf(c, a.out ?? cfg.out ?? path.join(c.sol.dir, `${c.sol.name}_Docs`));
+  const site = buildSite(dir, out, { name: c.sol.name });
+  const result = { site: out, buildMs: Date.now() - t0, pages: site.pages, summaries: site.summaries, vault: vault && { created: vault.created, updated: vault.updated, stale: vault.stale.length } };
+  if (site.summaries.missing || site.summaries.stale) result.todo = `${site.summaries.missing} items have no summary and ${site.summaries.stale} are stale - run ccw_list_summaries, write them with ccw_set_summaries, then generate again.`;
+  if (a.deploy === false) return { ...result, preview: `Open ${path.join(out, "index.html")} in a browser, or run \`node server.js\` in that folder.` };
+  const target = { project: a.railwayProject ?? cfg.project, service: a.railwayService ?? cfg.service, environment: a.railwayEnvironment ?? cfg.environment, name: `${c.sol.name}-docs` };
+  const dep = await deployRailway(out, target);
+  saveDocsConfig(dir, { ...cfg, out, ...Object.fromEntries(Object.entries(dep.target).filter(([k, v]) => v && k !== "name")), url: dep.url ?? cfg.url, lastDeploy: new Date().toISOString() });
+  return { ...result, url: dep.url ?? cfg.url ?? null, deploy: dep, note: "Railway builds in the background (~1 min) - the URL shows the new version once the build finishes." };
 });
 
 // ---------- knowledge base ----------

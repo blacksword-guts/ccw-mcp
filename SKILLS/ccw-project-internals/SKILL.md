@@ -48,7 +48,7 @@ PVc Project/Library.pvc           "App;Catalog;ABSOLUTE\folder" - absolute path 
 - No build, download, online or force API for the controller.
 
 `ccw-mcp/bridge/CcwBridge.exe <command> <sln>` wraps it (JSON on stdin, `@@CCWBRIDGE@@{json}` on stdout).
-Commands: ping, catalog, info, get-config, set-config, create-variable, delete-variable, create-struct,
+Commands: ping, catalog, info, get-config, set-config, create-variable, create-variables (bulk, one save), delete-variable, create-struct,
 create-array, create-define, import-program/udfb/datatypes/controller (stock, see bug below), import-pous,
 export-pou, import-pou, delete-pou, hmi-dump. Rebuild with `npm run build:bridge` (csc.exe, C# 5 only).
 

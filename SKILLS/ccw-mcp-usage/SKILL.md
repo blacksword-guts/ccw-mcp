@@ -14,7 +14,7 @@ Run `ccw_help` for the live list.
 | Tier | Tools | Speed | Needs |
 |---|---|---|---|
 | Offline file readers | `ccw_solution_info`, `ccw_list_pous`, `ccw_read_pou`, `ccw_list_variables`, `ccw_get_variable`, `ccw_cross_reference`, `ccw_io_map`, `ccw_list_data_types`, `ccw_block_info`, `ccw_logical_values`, `ccw_datalog_config` | ms | nothing (works while CCW is open) |
-| Automation Interface bridge | `ccw_get_config`, `ccw_set_config`, `ccw_create_variable`, `ccw_delete_variable`, `ccw_create_data_type`, `ccw_create_define`, `ccw_export_pou`, `ccw_write_pou`, `ccw_import_pou`, `ccw_delete_pou`, `ccw_hmi_info` | ~20 s per call (~35 s for HMI) | CCW installed; solution **closed** in CCW |
+| Automation Interface bridge | `ccw_get_config`, `ccw_set_config`, `ccw_create_variable`, `ccw_create_variables` (bulk - use it for more than two), `ccw_delete_variable`, `ccw_create_data_type`, `ccw_create_define`, `ccw_export_pou`, `ccw_write_pou`, `ccw_import_pou`, `ccw_delete_pou`, `ccw_hmi_info` | ~20 s per call (~35 s for HMI) | CCW installed; solution **closed** in CCW |
 | Live controller (EtherNet/IP) | `ccw_plc_discover`, `ccw_plc_identity`, `ccw_plc_list_tags`, `ccw_plc_read`, `ccw_plc_write` | ms | PLC reachable on TCP 44818 |
 
 ## Typical workflows
@@ -40,6 +40,15 @@ user must download.
 with a page per POU (rungs with `[[links]]`), tag, I/O point, local and HMI tag. `Index.md` lists findings worth
 raising with the user: unused tags, HMI tags no logic reads (e.g. a dead HMI button), tags written by several
 POUs, HMI bindings to missing variables. Users add notes below the end marker on any page; regenerating keeps them.
+
+**Documentation website (shareable link):** 1) `ccw_generate_documentation {deploy:false}` refreshes the vault and
+reports how many summaries are missing/stale. 2) `ccw_list_summaries` (40 per call, project overview last) -> write
+1-2 plain sentences per item for a semi-technical reader (what it is / does on the machine; no rung-by-rung
+retelling; say "unused" when it is) -> `ccw_set_summaries {summaries:[{page, summary}]}`; repeat until `total` is 0.
+Use `ccw_read_pou` when the context is truncated. The `Index` overview can be a short paragraph. 3)
+`ccw_generate_documentation` builds `<Solution>_Docs/` and deploys to Railway (CLI must be installed + `railway
+login` done by the user once); give the user the returned `url`. Later runs redeploy to the same service/URL
+(saved in `<vault>/.ccw-mcp/docs.json`); re-summarise only what `ccw_list_summaries` reports as stale.
 
 **Knowledge questions** ("what does CIP error 0x0F mean?", "what's the purge time spec?"):
 `ccw_kb_search {query}` first; answer only from the returned snippets and cite each claim with the hit's `cite`
