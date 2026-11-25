@@ -61,7 +61,7 @@ followUp}`. Edits made through the server are logged automatically as `change` e
 `ccw_log_list {related}` before diagnosing a recurring fault. Run `ccw_export_vault` afterwards so related pages
 show their Logbook section.
 
-**HMI:** `ccw_hmi_info` lists every PanelView tag, its PLC address, and whether that PLC variable exists
+**HMI:** `ccw_hmi_info` lists every PanelView tag, its PLC address, and whether that PLC variable exists, plus every screen (user screens, Diagnostics, Alarm Banner) with its objects - type (inferred from properties: button/text/image/object), position and size, text, function key and tag bindings
 (`plcVariableExists: false` = broken HMI binding).
 
 **Live values:** `ccw_plc_read {tags:[...], samples, intervalMs}`. Only *global* variables are
