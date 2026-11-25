@@ -74,6 +74,9 @@ if (bridgeSln) {
     body: "(*Seal-in*)\r\n\r\nSOR  [0,1] (**) (**)  XIC  [1,0] (*Run*) (**)  OTE  [2,0] (*Motor*) (**)\r\nEOR [3,0]\r\n" });
   await call("ccw_read_pou", { ...s, pou: "MCP_Smoke_LD" });
   await call("ccw_hmi_info", s, 600);
+  // dryRun: built in memory, nothing saved (a real write would change the copy's .cha)
+  await call("ccw_hmi_write", { ...s, dryRun: true, tags: [{ name: "Smoke_Count", address: "MCP_Smoke_Global" }],
+    screens: [{ name: "Smoke", number: 90, objects: [{ type: "NumericDisplay", left: 10, top: 10, width: 120, height: 40, props: { "Read Tag": "Smoke_Count" } }] }] }, 600);
   await call("ccw_delete_pou", { ...s, pou: "MCP_Smoke_ST", backup: false });
   await call("ccw_delete_pou", { ...s, pou: "MCP_Smoke_LD", backup: false });
   await call("ccw_delete_variable", { ...s, name: "MCP_Smoke_Global", backup: false });

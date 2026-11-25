@@ -115,7 +115,8 @@ Run `ccw_help` for the live list.
 | `ccw_export_pou` / `ccw_import_pou` | POU ⇄ CCW native XML |
 | `ccw_write_pou` | create or replace a POU from ST or ladder (`.stf`) text |
 | `ccw_delete_pou` | remove a POU |
-| `ccw_hmi_info` | PanelView tags → PLC addresses, missing-variable check, screens with their objects (type, position, text, function key, tag bindings) |
+| `ccw_hmi_info` | PanelView tags → PLC addresses, missing-variable check, screens with their objects (CCW type, position, text, function key, states, tag bindings) |
+| `ccw_hmi_write` | Create PanelView tags (linked to PLC variables) and screens with objects - buttons, displays, bar graphs, gauges, multistate indicators, built-in images, text, shapes. Backup first, `dryRun` to check; reports values CCW adjusted. Build in CCW afterwards |
 | `ccw_backup` / `ccw_list_backups` | snapshot / list snapshots |
 </details>
 

@@ -9,7 +9,7 @@ import { z } from "zod";
 import { resolveSolution, parseSolution, controllerProject, resourceDir, findPouFile, readText, xmlTag } from "./solution.mjs";
 import { openDb } from "./projectdb.mjs";
 import { parseStf, rungToText, references } from "./ladder.mjs";
-import { runBridge, backupSolution, listBackups, ccwProcesses, DATA_DIR } from "./bridge.mjs";
+import { runBridge, runHmiWrite, backupSolution, listBackups, ccwProcesses, DATA_DIR } from "./bridge.mjs";
 import { withSession, discover } from "./cip.mjs";
 import { buildVault, writeVault, linkIndex } from "./vault.mjs";
 import { ingestFile, search, listSources, KB_EXTENSIONS } from "./kb.mjs";
@@ -17,7 +17,7 @@ import { addEntry, listEntries, updateEntry, refreshIndex } from "./logbook.mjs"
 import { listSummaries, setSummaries } from "./summaries.mjs";
 import { buildSite } from "./docsite.mjs";
 import { deployRailway, loadDocsConfig, saveDocsConfig } from "./deploy.mjs";
-import { summarizeHmi, unknownScreenTags } from "./hmi.mjs";
+import { summarizeHmi, unknownScreenTags, toApplySpec, checkWriteSpec } from "./hmi.mjs";
 
 const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
 
@@ -181,6 +181,7 @@ PROJECT EDITS (via CCW Automation Interface bridge; ~20 s each; auto-backup firs
   ccw_import_pou                       import a native POU XML file
   ccw_delete_pou
   ccw_hmi_info                         PanelView 800 app: comms, HMI tags -> PLC addresses, screens + objects + tag bindings
+  ccw_hmi_write {tags,screens,dryRun}  create HMI tags + screens with objects (buttons, displays, bar graphs, images ...) - backup first, Build in CCW after
   ccw_backup / ccw_list_backups
 DOCUMENTATION
   ccw_export_vault                     project -> Obsidian vault of linked Markdown (POUs, tags, I/O, data types, HMI); keeps your notes on regenerate
@@ -447,6 +448,37 @@ tool("ccw_hmi_info", "PanelView 800 application data via the Automation Interfac
   s.tags = s.tags.map((t) => ({ ...t, plcVariableExists: t.address ? names.has(t.address.toLowerCase().split(/[.[]/)[0]) : null }));
   const unknownTags = unknownScreenTags(s);
   return { chaFile: res.ChaFilePath, ...s, ...(unknownTags.length ? { screenTagsNotInHmi: unknownTags } : {}) };
+});
+
+const hmiObject = z.object({
+  type: z.string().describe("CCW panel device type: MomentaryPushButton, MaintainedPushButton, MultistatePushButton, LatchedPushButton, GotoScreen, NumericDisplay, NumericEntry, StringDisplay, Text, Image, BarGraph, MultistateIndicator, AnalogGauge, Rectangle, Ellipse, Line, Trend, AlarmList, ... (see ccw_hmi_info types or bridge hmi-schema)"),
+  name: z.string().optional(), left: z.number().int().optional(), top: z.number().int().optional(), width: z.number().int().optional(), height: z.number().int().optional(),
+  props: z.record(z.string(), z.any()).optional().describe("Raw CCW properties by display name, e.g. {'Write Tag':'Tank_Start','Font Size':18,'Number of Decimal Places':1,'Image Name':'VesselLarge.bmp'}. Colors as '#RRGGBB'. Enums by name (e.g. 'Fill From Direction':'ORIENTATION_BOTTOM')"),
+  states: z.array(z.record(z.string(), z.any())).optional().describe("Per-state properties in order (buttons, multistate indicators): [{Text:'START', Color:'#2E7D32'}, ...]"),
+});
+
+tool("ccw_hmi_write", "Write PanelView 800 content: external tags (HMI tag -> PLC variable), memory tags and screens with objects (buttons, displays, bar graphs, images, text, shapes ...). Edits a throwaway copy of the HMI project via the Automation Interface, saves it, then copies the new .cha into the real project (Library.pvc untouched). Backs up first; solution must be closed in CCW. Only CCW's built-in images (systemImages in the result) - custom images cannot be imported headlessly. Build in CCW afterwards. ~35 s.", {
+  ...solutionArg,
+  tags: z.array(z.object({
+    name: z.string(), address: z.string().describe("PLC global variable, e.g. AI_Tank_Level_Pct"), dataType: z.string().optional().describe("IEC type (BOOL, INT, DINT, REAL, STRING ...); default = the PLC variable's type"),
+    controller: z.string().optional().describe("HMI controller name (default PLC-1)"), description: z.string().optional(), access: z.number().int().optional().describe("1 read, 2 write, 3 read/write (default 3)"), props: z.record(z.string(), z.any()).optional(),
+  })).optional().describe("External tags to create"),
+  memory: z.array(z.object({ name: z.string(), dataType: z.string().optional(), description: z.string().optional(), props: z.record(z.string(), z.any()).optional() })).optional().describe("Memory tags to create"),
+  screens: z.array(z.object({
+    name: z.string(), number: z.number().int().optional(), replace: z.boolean().optional().describe("Delete an existing screen with this name first"),
+    props: z.record(z.string(), z.any()).optional().describe("Raw screen properties, e.g. {'Background Color':'#1E2A38'}"), objects: z.array(hmiObject).optional(),
+  })).optional(),
+  dryRun: z.boolean().optional().describe("Apply in memory only and report errors; nothing is saved or copied"),
+  backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
+}, (a) => {
+  const sln = resolveSolution(a.solution);
+  const c = ctx(a.solution);
+  const types = new Map(c.db.variables.flatMap((v) => [[v.name.toLowerCase(), v.type], ...(v.alias ? [[v.alias.toLowerCase(), v.type]] : [])]));
+  const spec = toApplySpec(a, { plcType: (addr) => (addr ? types.get(addr.toLowerCase().split(/[.[]/)[0]) : null) });
+  const warnings = checkWriteSpec(spec);
+  for (const t of spec.externalTags) if (t.props.Address && !types.has(t.props.Address.toLowerCase().split(/[.[]/)[0])) warnings.push(`tag ${t.props["Tag Name"]}: PLC variable '${t.props.Address}' not found`);
+  const run = async () => ({ ...(await (a.dryRun ? runBridge("hmi-apply", sln, spec) : runHmiWrite("hmi-apply", sln, spec))), warnings });
+  return a.dryRun ? run() : writeOp(a, `hmi-write-${(a.screens ?? []).map((s) => s.name).join("-") || "tags"}`, run);
 });
 
 async function exportVault(c, dir, includeHmi) {

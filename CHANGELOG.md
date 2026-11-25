@@ -4,6 +4,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 ### Added
+- `ccw_hmi_write`: creates PanelView 800 tags (external tags linked to PLC variables, memory tags) and screens
+  with objects (push buttons, numeric/string displays, bar graphs, gauges, multistate indicators, built-in
+  images, text, shapes ...) through the Automation Interface. Edits and saves a throwaway HMI copy, then copies
+  the new `.cha` into the project; backup first, `dryRun`, reports values CCW adjusted. Bridge commands
+  `hmi-apply` and `hmi-schema` (property lists of every panel device type).
+- `ccw_hmi_info` reports CCW object types (from properties only that type has), states, and tags bound on
+  child objects (gauge needles, trend pens).
 - `ccw_hmi_info` now returns `screens`: each PanelView screen (user screens by number, plus the Diagnostics
   and Alarm Banner system screens) with its objects - inferred type, position/size, text, function key and tag
   bindings (tag properties and tags embedded in text) - and `screenTagsNotInHmi` for bindings to undefined HMI

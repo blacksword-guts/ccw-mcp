@@ -131,6 +131,8 @@ static class Commands
                     Aam(solution).ImportPous(Req(a, "file"), Str(a, "password", null), Bool(a, "replace", false));
                     return SaveAnd(solution, "imported POU exchange file");
                 case "hmi-dump": return HmiDump(solution, a);
+                case "hmi-schema": return HmiSchema(solution, a);
+                case "hmi-apply": return HmiApply(solution, a);
                 case "export-pou": return ExportPou(solution, Req(a, "pou"), Req(a, "file"));
                 case "import-pou": return ImportPouNative(solution, a);
                 case "delete-pou": return DeletePou(solution, Req(a, "pou"));
@@ -518,6 +520,280 @@ static class Commands
         if (!File.Exists(gt.ChaFilePath)) throw new FileNotFoundException("HMI .cha file not found (check Library.pvc path): " + gt.ChaFilePath);
         int maxDepth = Convert.ToInt32(Str(a, "depth", "6"));
         return new Dictionary<string, object> { { "ChaFilePath", gt.ChaFilePath }, { "Data", DumpData(gt.GetGraphicTerminalProjectData(), 0, maxDepth) } };
+    }
+
+    static RA.CCW.AutomationInterface.GraphicTerminal.Types.ICcwGraphicTerminalProject Gt(RA.CCW.AutomationInterface.Types.ICcwSolution s)
+    {
+        foreach (var p in s.Projects)
+        {
+            var gt = p as RA.CCW.AutomationInterface.GraphicTerminal.Types.ICcwGraphicTerminalProject;
+            if (gt != null)
+            {
+                if (!File.Exists(gt.ChaFilePath)) throw new FileNotFoundException("HMI .cha file not found (check Library.pvc path): " + gt.ChaFilePath);
+                return gt;
+            }
+        }
+        throw new InvalidOperationException("solution has no PanelView (graphic terminal) project");
+    }
+
+    // GraphicTerminal.Types interfaces an object implements (its "role": screen manager, tag manager, ...).
+    static List<string> GtInterfaces(object o)
+    {
+        return o.GetType().GetInterfaces().Where(i => i.Namespace == "RA.CCW.AutomationInterface.GraphicTerminal.Types")
+            .Select(i => i.Name).Where(n => n != "IGraphicTerminalTypeBase").OrderBy(n => n).ToList();
+    }
+
+    static List<object> PropList(RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase t, bool values)
+    {
+        var res = new List<object>();
+        List<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalPropertyInfo> list = null;
+        try { list = t.PropertyList; } catch (Exception ex) { res.Add("<PropertyList error: " + (ex.InnerException ?? ex).Message + ">"); return res; }
+        if (list == null) return res;
+        foreach (var pi in list)
+        {
+            var d = new Dictionary<string, object>();
+            d["name"] = pi.Name;
+            if (pi.DesigntimeName != pi.Name) d["designName"] = pi.DesigntimeName;
+            d["type"] = pi.PropertyType == null ? null : (pi.PropertyType.IsEnum ? "enum " + pi.PropertyType.Name + " {" + string.Join(",", Enum.GetNames(pi.PropertyType)) + "}" : pi.PropertyType.Name);
+            d["write"] = pi.CanWrite;
+            if (!string.IsNullOrEmpty(pi.Description)) d["desc"] = pi.Description;
+            if (values && pi.CanRead)
+            {
+                try { var v = t.GetProperty(pi.Name); d["value"] = v == null ? null : (v.GetType().IsPrimitive || v is string ? v : v.ToString()); }
+                catch (Exception ex) { d["value"] = "<error: " + (ex.InnerException ?? ex).Message + ">"; }
+            }
+            res.Add(d);
+        }
+        return res;
+    }
+
+    static object SchemaNode(RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase t, int depth, int max)
+    {
+        var d = new Dictionary<string, object>();
+        d["class"] = t.GetType().Name;
+        d["interfaces"] = GtInterfaces(t);
+        d["props"] = PropList(t, true);
+        if (depth < max)
+        {
+            var kids = new List<object>();
+            try { foreach (var c in t.EnumChildren()) kids.Add(SchemaNode(c, depth + 1, max)); }
+            catch (Exception ex) { kids.Add("<EnumChildren error: " + (ex.InnerException ?? ex).Message + ">"); }
+            if (kids.Count > 0) d["children"] = kids;
+        }
+        return d;
+    }
+
+    // Read-only exploration of the writable HMI API. Never saves. With probeDevices=true it creates a
+    // scratch screen in memory, creates one panel device of every EnumPanelDeviceType on it and reports
+    // each device's property list (the scratch objects are discarded because nothing is saved).
+    static object HmiSchema(RA.CCW.AutomationInterface.Types.ICcwSolution s, Dictionary<string, object> a)
+    {
+        var gt = Gt(s);
+        int max = Convert.ToInt32(Str(a, "depth", "3"));
+        var tree = new List<object>();
+        RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreenManager screens = null;
+        foreach (var c in gt.EnumChildren())
+        {
+            tree.Add(SchemaNode(c, 0, max));
+            if (screens == null) screens = c as RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreenManager;
+        }
+        var res = new Dictionary<string, object> { { "projectClass", gt.GetType().FullName }, { "tree", tree } };
+        if (Bool(a, "probeDevices", false))
+        {
+            if (screens == null) { res["devices"] = "no IGraphicTerminalScreenManager among the project's children"; return res; }
+            var devices = new Dictionary<string, object>();
+            RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreen scr = null;
+            try { scr = screens.CreateScreen(); res["scratchScreen"] = new Dictionary<string, object> { { "class", scr.GetType().Name }, { "interfaces", GtInterfaces(scr) }, { "props", PropList((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)scr, true) } }; }
+            catch (Exception ex) { res["scratchScreen"] = "<CreateScreen error: " + string.Join(" | ", Program.Describe(ex)) + ">"; return res; }
+            foreach (RA.CCW.AutomationInterface.GraphicTerminal.Types.EnumPanelDeviceType kind in Enum.GetValues(typeof(RA.CCW.AutomationInterface.GraphicTerminal.Types.EnumPanelDeviceType)))
+            {
+                try
+                {
+                    var dev = scr.CreatePanelDevice(kind);
+                    var tb = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)dev;
+                    var kids = new List<object>();
+                    try { foreach (var c in tb.EnumChildren()) kids.Add(new Dictionary<string, object> { { "class", c.GetType().Name }, { "interfaces", GtInterfaces(c) }, { "props", PropList(c, false) } }); } catch { }
+                    devices[kind.ToString()] = new Dictionary<string, object> { { "class", dev.GetType().Name }, { "interfaces", GtInterfaces(dev) }, { "props", PropList(tb, true) }, { "children", kids } };
+                }
+                catch (Exception ex) { devices[kind.ToString()] = "<error: " + string.Join(" | ", Program.Describe(ex)) + ">"; }
+            }
+            res["devices"] = devices;
+        }
+        return res;
+    }
+
+    // Finds the first object implementing T among the project's children (two levels deep).
+    static T FindGt<T>(RA.CCW.AutomationInterface.GraphicTerminal.Types.ICcwGraphicTerminalProject gt) where T : class
+    {
+        foreach (var c in gt.EnumChildren())
+        {
+            var hit = c as T;
+            if (hit != null) return hit;
+            foreach (var cc in c.EnumChildren())
+            {
+                hit = cc as T;
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    static object ConvertGt(Type t, object v)
+    {
+        if (v == null) return null;
+        var u = Nullable.GetUnderlyingType(t) ?? t;
+        if (u.IsEnum) return v is string ? Enum.Parse(u, (string)v, true) : Enum.ToObject(u, Convert.ToInt64(v));
+        if (u == typeof(bool) && v is string) { var sv = ((string)v).Trim(); return sv == "1" || sv.Equals("true", StringComparison.OrdinalIgnoreCase); }
+        // Tag "Data Type" is a plain Int32 holding a VARIANT code; accept the EnumTagDataType name (MvVT_BOOL = 11 ...).
+        double dummy;
+        if (u == typeof(int) && v is string && !double.TryParse((string)v, out dummy))
+            return (int)Enum.Parse(typeof(RA.CCW.AutomationInterface.GraphicTerminal.Types.EnumTagDataType), (string)v, true);
+        return Convert.ChangeType(v, u, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    // Sets properties by display name ("Write Tag") or design-time name ("WriteTag"), case-insensitive.
+    // Unknown names and refused values go to errors; the rest are applied.
+    static void SetGtProps(RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase t, Dictionary<string, object> props, string where, List<object> errors)
+    {
+        if (props == null) return;
+        var list = t.PropertyList ?? new List<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalPropertyInfo>();
+        foreach (var kv in props)
+        {
+            var pi = list.FirstOrDefault(p => string.Equals(p.Name, kv.Key, StringComparison.OrdinalIgnoreCase))
+                  ?? list.FirstOrDefault(p => string.Equals(p.DesigntimeName, kv.Key, StringComparison.OrdinalIgnoreCase));
+            if (pi == null) { errors.Add(where + ": unknown property '" + kv.Key + "' (available: " + string.Join(", ", list.Select(p => p.Name)) + ")"); continue; }
+            if (!pi.CanWrite) { errors.Add(where + ": property '" + pi.Name + "' is read-only"); continue; }
+            try
+            {
+                var v = ConvertGt(pi.PropertyType, kv.Value);
+                if (!t.SetProperty(pi.Name, v)) { errors.Add(where + ": SetProperty('" + pi.Name + "', " + Convert.ToString(kv.Value) + ") returned false"); continue; }
+                // CCW may clamp/snap a value (e.g. moves an object to fit the screen): report what it kept.
+                if (Adjusted != null && pi.CanRead)
+                {
+                    object back = null;
+                    try { back = t.GetProperty(pi.Name); } catch { }
+                    string want = Convert.ToString(v is Enum ? Convert.ToInt64(v) : v, System.Globalization.CultureInfo.InvariantCulture);
+                    string got = Convert.ToString(back is Enum ? Convert.ToInt64(back) : back, System.Globalization.CultureInfo.InvariantCulture);
+                    if (back != null && want != got && !(v is bool) && !string.Equals(want, got, StringComparison.OrdinalIgnoreCase))
+                        Adjusted.Add(where + ": " + pi.Name + " " + want + " -> " + got);
+                }
+            }
+            catch (Exception ex) { errors.Add(where + ": " + pi.Name + " = " + Convert.ToString(kv.Value) + " -> " + string.Join(" | ", Program.Describe(ex))); }
+        }
+    }
+
+    static List<string> StrList(object v)
+    {
+        var e = v as IEnumerable;
+        return e == null || v is string ? new List<string>() : e.Cast<object>().Select(x => Convert.ToString(x)).ToList();
+    }
+
+    // Writes HMI content into the (staged, throwaway) PanelView project and saves it.
+    // args: { externalTags:[{props}], memoryTags:[{props}], screens:[{replace, props:{Name,Screen Number,...},
+    //         objects:[{type:EnumPanelDeviceType, props:{...}, states:[{props}]}]}], dryRun }
+    static List<object> Adjusted;
+
+    static object HmiApply(RA.CCW.AutomationInterface.Types.ICcwSolution s, Dictionary<string, object> a)
+    {
+        var gt = Gt(s);
+        Adjusted = new List<object>();
+        var errors = new List<object>();
+        var done = new List<object>();
+        var res = new Dictionary<string, object>();
+
+        var ext = FindGt<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalExternalTagManager>(gt);
+        var mem = FindGt<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalMemoryTagManager>(gt);
+        var scrMgr = FindGt<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreenManager>(gt);
+        var settings = FindGt<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalSettingManager>(gt) as RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase;
+        if (settings != null)
+        {
+            try { res["appImages"] = StrList(settings.GetProperty("AppImageList")); res["systemImages"] = StrList(settings.GetProperty("SystemImageList")); } catch { }
+        }
+
+        int i = 0;
+        foreach (var o in List(a, "externalTags"))
+        {
+            var d = (Dictionary<string, object>)o; var where = "externalTags[" + (i++) + "]";
+            try
+            {
+                var tag = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)ext.CreateExternalTag();
+                if (!res.ContainsKey("externalTagSchema")) res["externalTagSchema"] = PropList(tag, true);
+                SetGtProps(tag, Dict(d, "props"), where, errors);
+                done.Add(where + " " + Convert.ToString(tag.GetProperty("Tag Name")));
+            }
+            catch (Exception ex) { errors.Add(where + ": " + string.Join(" | ", Program.Describe(ex))); }
+        }
+        i = 0;
+        foreach (var o in List(a, "memoryTags"))
+        {
+            var d = (Dictionary<string, object>)o; var where = "memoryTags[" + (i++) + "]";
+            try
+            {
+                var tag = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)mem.CreateMemoryTag();
+                if (!res.ContainsKey("memoryTagSchema")) res["memoryTagSchema"] = PropList(tag, true);
+                SetGtProps(tag, Dict(d, "props"), where, errors);
+                done.Add(where + " " + Convert.ToString(tag.GetProperty("Tag Name")));
+            }
+            catch (Exception ex) { errors.Add(where + ": " + string.Join(" | ", Program.Describe(ex))); }
+        }
+
+        int si = 0;
+        foreach (var o in List(a, "screens"))
+        {
+            var sd = (Dictionary<string, object>)o; var where = "screens[" + (si++) + "]";
+            try
+            {
+                var sprops = Dict(sd, "props") ?? new Dictionary<string, object>();
+                var name = Str(sprops, "Name", null);
+                if (name != null && Bool(sd, "replace", false))
+                {
+                    foreach (var old in ((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)scrMgr).EnumChildren().ToList())
+                    {
+                        var os = old as RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreen;
+                        if (os != null && string.Equals(Convert.ToString(old.GetProperty("Name")), name, StringComparison.OrdinalIgnoreCase))
+                        { scrMgr.DeleteScreen(os); done.Add(where + " deleted old screen " + name); }
+                    }
+                }
+                var scr = scrMgr.CreateScreen();
+                var stb = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)scr;
+                SetGtProps(stb, sprops, where, errors);
+                int oi = 0, made = 0;
+                foreach (var oo in List(sd, "objects"))
+                {
+                    var od = (Dictionary<string, object>)oo; var ow = where + ".objects[" + (oi++) + "]";
+                    try
+                    {
+                        var kind = (RA.CCW.AutomationInterface.GraphicTerminal.Types.EnumPanelDeviceType)Enum.Parse(typeof(RA.CCW.AutomationInterface.GraphicTerminal.Types.EnumPanelDeviceType), Req(od, "type"), true);
+                        var dev = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)scr.CreatePanelDevice(kind);
+                        SetGtProps(dev, Dict(od, "props"), ow, errors);
+                        var states = dev.EnumChildren().ToList();
+                        int k = 0;
+                        foreach (var st in List(od, "states"))
+                        {
+                            if (k >= states.Count) { errors.Add(ow + ": " + kind + " has only " + states.Count + " states"); break; }
+                            SetGtProps(states[k], Dict((Dictionary<string, object>)st, "props"), ow + ".states[" + k + "]", errors);
+                            k++;
+                        }
+                        made++;
+                    }
+                    catch (Exception ex) { errors.Add(ow + ": " + string.Join(" | ", Program.Describe(ex))); }
+                }
+                done.Add(where + " created screen " + Convert.ToString(stb.GetProperty("Name")) + " #" + Convert.ToString(stb.GetProperty("Screen Number")) + " with " + made + " objects");
+            }
+            catch (Exception ex) { errors.Add(where + ": " + string.Join(" | ", Program.Describe(ex))); }
+        }
+
+        res["done"] = done;
+        res["errors"] = errors;
+        res["adjusted"] = Adjusted;
+        if (Bool(a, "dryRun", false)) { res["saved"] = false; return res; }
+        // Safe only because bridge.mjs hands us a throwaway HMI copy whose Library.pvc points at itself (gotcha 0).
+        var save = gt.GetType().GetMethod("Save", Type.EmptyTypes);
+        if (save == null) throw new InvalidOperationException("graphic terminal project has no Save()");
+        save.Invoke(gt, null);
+        res["saved"] = true;
+        res["chaFile"] = gt.ChaFilePath;
+        return res;
     }
 
     static object DumpData(RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalDataBase d, int depth, int max)
