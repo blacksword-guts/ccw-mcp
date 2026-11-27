@@ -99,7 +99,7 @@ export function runBridge(command, slnPath, args = {}, { timeoutMs = 10 * 60 * 1
     return Promise.reject(new Error("The solution is open in CCW (UserAccess.CCW.tmp is locked). Close it in CCW and retry."));
   }
   const argv = [command];
-  if (slnPath) argv.push(aiSolutionPath(slnPath, command === "hmi-dump" ? "hmi" : "controller"));
+  if (slnPath) argv.push(aiSolutionPath(slnPath, command.startsWith("hmi-") ? "hmi" : "controller"));
   return new Promise((resolve, reject) => {
     const child = execFile(BRIDGE_EXE, argv, { timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
       const line = String(stdout).split(/\r?\n/).find((l) => l.startsWith("@@CCWBRIDGE@@"));
@@ -134,4 +134,52 @@ export function listBackups(solName) {
   const d = path.join(DATA_DIR, "backups", solName);
   if (!fs.existsSync(d)) return [];
   return fs.readdirSync(d).sort().reverse().map((n) => ({ name: n, path: path.join(d, n) }));
+}
+
+// Relative paths of all files under dir. (fs.readdirSync {recursive:true} throws ENOTDIR on Node 24/Windows
+// for folders with spaces, e.g. "PVc Project".)
+function listFiles(dir, rel = "") {
+  const out = [];
+  for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+    const r = path.join(rel, e.name);
+    if (e.isDirectory()) out.push(...listFiles(dir, r));
+    else if (e.isFile()) out.push(r);
+  }
+  return out;
+}
+
+/** Top-level HMI project folders of a solution: [{ real, staged }] (staged = the "hmi" throwaway copy). */
+export function hmiFolders(slnPath) {
+  const text = readUtf16(slnPath);
+  const tops = new Set();
+  for (const m of text.matchAll(/Project\("\{[^}]+\}"\)\s*=\s*"[^"]+",\s*"([^"]+)"/g)) {
+    const f = path.join(path.dirname(slnPath), m[1]);
+    if (fs.existsSync(f) && /<CAMProjectFile>[^<]*\.pvc<\/CAMProjectFile>/i.test(readUtf16(f))) tops.add(m[1].split(/[\\/]/)[0]);
+  }
+  const root = stageRoot(slnPath, "hmi");
+  return [...tops].map((t) => ({ real: path.join(path.dirname(slnPath), t), staged: path.join(root, t) }));
+}
+
+/**
+ * Runs an HMI write command (e.g. hmi-apply) on the throwaway HMI copy, then copies the saved HMI files
+ * back into the real HMI project folder. Library.pvc is never copied back (it points at the copy).
+ * Caller is responsible for the backup (writeOp).
+ */
+export async function runHmiWrite(command, slnPath, args = {}) {
+  const res = await runBridge(command, slnPath, args);
+  if (!res.saved) return res;
+  const copied = [];
+  for (const { real, staged } of hmiFolders(slnPath)) {
+    for (const f of listFiles(staged)) {
+      const src = path.join(staged, f);
+      if (f.toLowerCase().endsWith(".pvc")) continue;
+      const dst = path.join(real, f);
+      const same = fs.existsSync(dst) && fs.readFileSync(dst).equals(fs.readFileSync(src));
+      if (same) continue;
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      copied.push(path.relative(path.dirname(slnPath), dst));
+    }
+  }
+  return { ...res, copiedBack: copied };
 }

@@ -4,6 +4,20 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 ### Added
+- `ccw_hmi_write`: PanelView alarms (`alarms`, `replaceAlarms`), `deleteScreens` / `deleteTags`, and `stateCount` for
+  multistate indicators/buttons. Bridge `hmi-schema` reports real enum values and alarm / memory-tag properties.
+- PanelView screen editor (`ccw-mcp/hmi-editor/`, `npm run hmi:edit`): browser canvas at the panel's exact
+  size with drag, resize, grid snap, align/distribute, copy/paste, undo/redo; property panel generated from CCW's
+  own object schema (enums, colors, tag pickers, states); HMI tag management incl. bulk creation from PLC
+  variables; Check (dry run) and Save to CCW with backup and read-back; drafts survive a refresh; previews of
+  CCW's built-in symbols. Bridge `hmi-apply` now upserts tags and supports `deleteTags` / `deleteScreens`.
+- `ccw_hmi_write`: creates PanelView 800 tags (external tags linked to PLC variables, memory tags) and screens
+  with objects (push buttons, numeric/string displays, bar graphs, gauges, multistate indicators, built-in
+  images, text, shapes ...) through the Automation Interface. Edits and saves a throwaway HMI copy, then copies
+  the new `.cha` into the project; backup first, `dryRun`, reports values CCW adjusted. Bridge commands
+  `hmi-apply` and `hmi-schema` (property lists of every panel device type).
+- `ccw_hmi_info` reports CCW object types (from properties only that type has), states, and tags bound on
+  child objects (gauge needles, trend pens).
 - `ccw_hmi_info` now returns `screens`: each PanelView screen (user screens by number, plus the Diagnostics
   and Alarm Banner system screens) with its objects - inferred type, position/size, text, function key and tag
   bindings (tag properties and tags embedded in text) - and `screenTagsNotInHmi` for bindings to undefined HMI
@@ -34,6 +48,11 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   (~20 s total instead of ~20 s per variable); per-item errors are reported, the rest are still created.
 
 ### Fixed
+- HMI objects near the screen edge were moved by CCW (it clamps using the default 100x100 size while Left/Top is set):
+  the bridge now sets size before position.
+- Bridge: result is written before the solution closes, so an intermittent native crash in CCW's PanelView designer
+  on shutdown no longer loses the result.
+- PanelView editor: enum properties mapped by their real values (e.g. `BORDER_LINE = 4`).
 - `ccw_create_variable`: `modifier` (e.g. `Retain`) was silently ignored by the Automation Interface; the bridge
   now sets it on the created variable.
 - FB-instance parameters/locals of user function blocks (e.g. an `R_TRIG` inside an FB) were shown with a wrong

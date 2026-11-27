@@ -50,7 +50,7 @@ PVc Project/Library.pvc           "App;Catalog;ABSOLUTE\folder" - absolute path 
 `ccw-mcp/bridge/CcwBridge.exe <command> <sln>` wraps it (JSON on stdin, `@@CCWBRIDGE@@{json}` on stdout).
 Commands: ping, catalog, info, get-config, set-config, create-variable, create-variables (bulk, one save), delete-variable, create-struct,
 create-array, create-define, import-program/udfb/datatypes/controller (stock, see bug below), import-pous,
-export-pou, import-pou, delete-pou, hmi-dump. Rebuild with `npm run build:bridge` (csc.exe, C# 5 only).
+export-pou, import-pou, delete-pou, hmi-dump, hmi-schema ({depth, probeDevices}: managers + every panel-device type's property list, never saves), hmi-apply ({externalTags, memoryTags, screens, dryRun}: create + SetProperty, then CcwGraphicTerminalProject.Save() on the throwaway copy; returns done/errors/adjusted/systemImages). Rebuild with `npm run build:bridge` (csc.exe, C# 5 only).
 
 ## Quirks (each one cost time - keep them)
 0. **Opening a solution with a PanelView project rewrites its `.cha`** at the absolute path in

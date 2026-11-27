@@ -133,7 +133,10 @@ try {
   assert.equal((await get("/server.js")).status, 404);
   assert.equal((await get("/../package.json")).status, 404);
   assert.match((await get("/assets/style.css")).type, /text\/css/);
-} finally { srv.kill(); }
+} finally {
+  // Wait for the server to exit: Windows can't remove a folder that is a running process's cwd.
+  if (srv.exitCode === null && srv.signalCode === null) await new Promise((r) => { srv.once("exit", r); srv.kill(); });
+}
 
-fs.rmSync(root, { recursive: true, force: true });
+fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 console.log("docsite tests passed");
