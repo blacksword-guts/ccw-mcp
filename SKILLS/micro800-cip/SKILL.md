@@ -21,8 +21,8 @@ BYTE D1, WORD D2, DWORD D3, LWORD D4, TIME DB (ms as DINT), STRING DA (1-byte le
 ## Errors
 0x04/0x05 tag not found or not global - 0x08 service unsupported - 0x0C/0x10 controller mode/state conflict -
 0x0F privilege (controller locked / password) - 0x13/0x15 data size mismatch (wrong type on write).
-Connection timeout: wrong subnet. This project's controller is `169.254.145.220` (link-local, DHCP enabled):
-the PC needs an address on 169.254.x.x on the same cable/switch.
+Connection timeout: usually wrong subnet. Check the controller IP with `ccw_solution_info`; if it is link-local
+(169.254.x.x, DHCP enabled with no server), the PC needs a 169.254.x.x address on the same cable/switch.
 
 ## Safety rules (non-negotiable)
 - Writing changes a running machine (VFDs, burner, dampers in this project). Before `ccw_plc_write`, state the
