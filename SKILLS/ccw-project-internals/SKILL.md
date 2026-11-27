@@ -11,7 +11,7 @@ description: Reverse-engineered map of a CCW (Connected Components Workbench 22)
 Controller/Controller.acfproj     MSBuild XML; <CAMProjectFile>Controller\PrjLibrary.accdb</CAMProjectFile>
 Controller/Controller/
   PrjLibrary.accdb                ISaGRAF 5 project database (MS Access) - THE source of truth for POUs/variables
-  DevicePref.xml                  last connection path, e.g. HOST!AB_ETHIP-1\169.254.145.220
+  DevicePref.xml                  last connection path, e.g. HOST!AB_ETHIP-1\192.168.1.10
   LogicalValues.csv               variable values captured at last upload/online (FullName,Value)
   DlgCfg.xml / RcpCfg.xml         datalog / recipe sets
   LogicView.xml                   program list as shown in Logic view

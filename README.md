@@ -1,23 +1,79 @@
-# ccw-mcp — Claude ⇄ Connected Components Workbench
+<div align="center">
 
-An [MCP](https://modelcontextprotocol.io) server that lets Claude (or any MCP client) work with
-**Rockwell Automation Connected Components Workbench (CCW)** solutions: read and edit **Micro800**
-controller logic, variables, I/O and configuration, inspect **PanelView 800** HMI tag bindings, and read or
-write **live tags** on a running controller over EtherNet/IP.
+# ccw-mcp
+
+**Let Claude work on your Allen-Bradley Micro800 + PanelView 800 projects.**
+
+Read and explain ladder logic, edit programs and tags, build HMI screens, simulate the machine,
+generate documentation and watch live tags, all from a chat.
+The first [MCP](https://modelcontextprotocol.io) server for Rockwell **Connected Components Workbench (CCW)**.
+
+[![CI](https://github.com/blacksword-guts/ccw-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/blacksword-guts/ccw-mcp/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Node 22+](https://img.shields.io/badge/node-22%2B-339933?logo=node.js&logoColor=white)
+![CCW 22](https://img.shields.io/badge/CCW-22-red)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6)
+
+</div>
+
+<!-- DEMO: replace with a 20-30 s GIF, e.g. docs/media/demo.gif
+<p align="center"><img src="docs/media/demo.gif" alt="Claude explaining a ladder rung, then building a PanelView screen" width="800"></p>
+-->
 
 > Independent project. Not affiliated with or endorsed by Rockwell Automation. "Connected Components
 > Workbench", "Micro800", "PanelView" and "Allen-Bradley" are trademarks of Rockwell Automation, Inc.
+> You need your own licensed CCW installation; this repo ships none of Rockwell's files.
+
+## What you can ask
+
+> *"Explain the Main program rung by rung."*
+> *"Why can't bay 2 start? Trace every interlock on `DO_Bay2_Fan`."*
+> *"Add a retained REAL `CFG_Max_Temp` and use it in the high-temperature alarm."*
+> *"Build a PanelView overview screen with a start/stop button and a temperature gauge for each bay."*
+> *"Run the E-stop and stuck-lid scenarios against the new logic."*
+> *"Write up today's fix in the logbook and publish the docs site."*
+
+## Highlights
+
+| | |
+|---|---|
+| **Read any project, instantly** | Ladder rungs as readable text, every variable, cross-references, I/O map, data types, FB signatures. Parsed straight from the project files, so it works while CCW is open. |
+| **Edit through CCW's own API** | Create/replace programs from Structured Text or ladder, variables (bulk), data types, defines, controller settings. Every change is backed up and logged first. |
+| **Build PanelView screens headlessly** | `ccw_hmi_write` creates HMI tags, alarms, screens and objects (buttons, displays, gauges, multistate indicators, built-in symbols). The output opens and builds clean in CCW. |
+| **PanelView screen editor** | A browser canvas at the panel's exact size: drag, snap, edit every property, bind tags, save straight back into the project. |
+| **Virtual staging** | Runs your ST and ladder on a virtual Micro850 (10 ms scans) against a plant model: operator panel, fault injection, forcing, trends, scripted commissioning tests. |
+| **Documentation that writes itself** | An Obsidian vault of every POU, tag and I/O point, AI summaries, and a static docs website you can deploy in one call. |
+| **Knowledge base + logbook** | Ingest manuals and specs, get answers cited to the page, and keep a linked record of diagnoses and changes. |
+| **Live controller** | Built-in EtherNet/IP client: discover, read and sample tags; writes need explicit confirmation. |
+
+<!-- GALLERY: add screenshots to docs/media/ and uncomment
+| Virtual staging | PanelView editor |
+|---|---|
+| <img src="docs/media/sim.png" width="400"> | <img src="docs/media/hmi-editor.png" width="400"> |
+| **Docs website** | **Obsidian graph** |
+| <img src="docs/media/docsite.png" width="400"> | <img src="docs/media/vault-graph.png" width="400"> |
+-->
+
+## Safe by design
+
+- **Offline by default.** Reading tools never touch the controller or your project files.
+- **Backups before every edit**, to `%LOCALAPPDATA%\ccw-mcp\backups`, plus an automatic logbook entry.
+- **Your real solution is never opened by the API.** Edits run on a staged copy (CCW's API rewrites PanelView files on open).
+- **Live writes require `confirm: true`**, and agents are told to get your approval for each exact tag and value.
+
+More in [Safety](#safety) and [SECURITY.md](SECURITY.md).
 
 ---
 
-## Features
+## Features in detail
 
 | Area | What you can do | How it works | Speed |
 |---|---|---|---|
 | **Read the project** | list programs/FBs, read ladder rungs as text, list variables, cross-reference any tag, I/O map, data types, block signatures, datalog sets | parses the project database (`PrjLibrary.accdb`) and POU source (`.stf`) directly | milliseconds; works while CCW is open |
-| **Edit the project** | create/delete variables, data types, defines; create/replace/delete POUs from Structured Text or ladder text; export POUs to XML; change controller settings (IP, serial, startup…) | .NET bridge over CCW's own Automation Interface | ~20 s per call; automatic backup first |
-| **HMI** | list every PanelView tag and the PLC address it reads, flag bindings to missing PLC variables | Automation Interface, on a throwaway copy | ~35 s |
-| **Documentation** | generate an [Obsidian](https://obsidian.md) vault: every POU, tag, I/O point and HMI tag as a linked page, browsable in Graph view, with your own notes kept across regenerations | builds Markdown from the readers above | ~1 s (~25 s with HMI) |
+| **Edit the project** | create/delete variables (one or many per call), data types, defines; create/replace/delete POUs from Structured Text or ladder text; export POUs to XML; change controller settings (IP, serial, startup…) | .NET bridge over CCW's own Automation Interface | ~20 s per call; automatic backup first |
+| **HMI** | list every PanelView tag and the PLC address it reads, screens and their objects; create tags, alarms and screens with objects; visual screen editor | Automation Interface, on a throwaway copy | ~20–35 s |
+| **Virtual staging** | run the program on a virtual Micro850 against a plant model, in the browser or headless; share a one-file HTML snapshot | own ST/ladder interpreter + plant models | real time to 200× |
+| **Documentation** | generate an [Obsidian](https://obsidian.md) vault: every POU, tag, I/O point and HMI tag as a linked page, with your own notes kept across regenerations; AI summaries; static docs website + Railway deploy | builds Markdown from the readers above | ~1 s (~25 s with HMI) |
 | **Knowledge base** | ingest PDF manuals, specs, sign-off sheets and notes into the vault; ask questions and get answers cited to the exact page (`[[Manual#Page 212]]`) | PDF text extraction (pdf.js) + local BM25 search; documents that mention project tags link to them | ~0.5 s for a 65-page PDF |
 | **Logbook** | record diagnoses, changes, commissioning steps and maintenance as notes linked to the tags/POUs involved; every edit made through the server is logged automatically | Markdown notes in `Log/`, back-linked from every related page | instant |
 | **Live controller** | discover devices, controller identity, list/read global tags (with sampling), write a tag (explicit confirmation required) | built-in EtherNet/IP + CIP client | milliseconds |
@@ -34,10 +90,13 @@ launches CCW on the solution for those steps.
 
 The read-only and live tools also run on Linux/macOS (they don't need CCW); the edit tools need Windows + CCW.
 
+If every edit tool fails with `spawn UNKNOWN`, Windows **Smart App Control** is blocking the unsigned bridge
+you compiled (`CcwBridge.exe`); turn it off under Windows Security → App & browser control, or use the read-only tools.
+
 ## Quick start
 
 ```powershell
-git clone <this repo> MCP_CCW
+git clone https://github.com/blacksword-guts/ccw-mcp.git MCP_CCW
 cd MCP_CCW\ccw-mcp
 npm install
 npm run build:bridge     # compiles bridge\CcwBridge.exe against your installed CCW
