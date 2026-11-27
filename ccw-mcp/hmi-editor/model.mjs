@@ -108,13 +108,24 @@ export function dumpToModel(data) {
 /** Parses a schema type string: "Int32", "enum EnumShape {RECTANGLE,...}", "Nullable`1", "Boolean" ... */
 export function parsePropType(t = "") {
   const m = /^enum (\w+) \{(.*)\}$/.exec(t);
-  if (m) return { kind: "enum", name: m[1], options: m[2] ? m[2].split(",") : [] };
+  if (m) {
+    // "A=0,B=4" (current bridge: real values) or "A,B" (older schema: values = position)
+    const items = m[2] ? m[2].split(",") : [];
+    return { kind: "enum", name: m[1], options: items.map((s) => s.split("=")[0]), values: items.map((s, i) => (s.includes("=") ? Number(s.split("=")[1]) : i)) };
+  }
   if (t === "Boolean") return { kind: "bool" };
   if (t === "String") return { kind: "string" };
   if (/^(U?Int(16|32|64)|Byte|SByte)$/.test(t)) return { kind: "int" };
   if (/^(Double|Single|Decimal)$/.test(t)) return { kind: "number" };
   if (t.startsWith("Nullable")) return { kind: "nullable" };
   return { kind: "complex", name: t };
+}
+
+/** Stored enum value (number, numeric string or name) -> option name, using a parsed enum type. */
+export function enumName(value, t) {
+  if (value === undefined || value === null || value === "" || t?.kind !== "enum") return null;
+  if (/^-?\d+$/.test(String(value))) { const i = t.values.indexOf(Number(value)); return i >= 0 ? t.options[i] : null; }
+  return t.options.find((o) => o.toLowerCase() === String(value).toLowerCase()) ?? null;
 }
 
 const slimProps = (list = []) => list.filter((p) => typeof p === "object").map((p) => ({ name: p.name, type: p.type, write: p.write, default: p.value ?? null }));

@@ -50,6 +50,9 @@ static class Program
         }
         realOut.WriteLine("@@CCWBRIDGE@@" + ser.Serialize(result));
         realOut.Flush();
+        // Close AFTER the result is out: CCW's PanelView designer sometimes crashes natively while shutting
+        // down (AccessViolationException in AxDTBridge.Shutdown) - by then all work (and any Save) is done.
+        Commands.CloseOpenSolution();
         return code;
     }
 
@@ -86,7 +89,7 @@ static class Commands
 
         RA.CCW.AutomationInterface.Types.ICcwSolution solution =
             RA.CCW.AutomationInterface.AIFactory.Instance.OpenCcwSolution(sln, Bool(a, "strict", true));
-        try
+        OpenSolution = solution;
         {
             switch (cmd)
             {
@@ -139,10 +142,20 @@ static class Commands
                 default: throw new ArgumentException("unknown command: " + cmd);
             }
         }
-        finally
-        {
-            try { solution.Close(); } catch { }
-        }
+    }
+
+    static object OpenSolution;
+
+    // Called by Main after the result line is written. Catches the corrupted-state exception CCW's PanelView
+    // designer can throw on shutdown (needs HandleProcessCorruptedStateExceptions on .NET 4+).
+    [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions, System.Security.SecurityCritical]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void CloseOpenSolution()
+    {
+        var s = OpenSolution as RA.CCW.AutomationInterface.Types.ICcwSolution;
+        OpenSolution = null;
+        if (s == null) return;
+        try { s.Close(); } catch { }
     }
 
     // ---------- helpers ----------
@@ -554,7 +567,10 @@ static class Commands
             var d = new Dictionary<string, object>();
             d["name"] = pi.Name;
             if (pi.DesigntimeName != pi.Name) d["designName"] = pi.DesigntimeName;
-            d["type"] = pi.PropertyType == null ? null : (pi.PropertyType.IsEnum ? "enum " + pi.PropertyType.Name + " {" + string.Join(",", Enum.GetNames(pi.PropertyType)) + "}" : pi.PropertyType.Name);
+            // Enums as "enum Name {A=0,B=4,...}": stored values are the numbers, which are NOT always 0..n-1.
+            d["type"] = pi.PropertyType == null ? null : (pi.PropertyType.IsEnum
+                ? "enum " + pi.PropertyType.Name + " {" + string.Join(",", Enum.GetValues(pi.PropertyType).Cast<object>().Select(x => x.ToString() + "=" + Convert.ToInt64(x))) + "}"
+                : pi.PropertyType.Name);
             d["write"] = pi.CanWrite;
             if (!string.IsNullOrEmpty(pi.Description)) d["desc"] = pi.Description;
             if (values && pi.CanRead)
@@ -605,6 +621,24 @@ static class Commands
         }
         if (Bool(a, "probeDevices", false))
         {
+            var almMgr = FindGt<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalAlarmManager>(gt);
+            if (almMgr != null)
+            {
+                try
+                {
+                    var alm = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)almMgr.CreateAlarm();
+                    var kids = new List<object>();
+                    try { foreach (var c in alm.EnumChildren()) kids.Add(new Dictionary<string, object> { { "class", c.GetType().Name }, { "props", PropList(c, true) } }); } catch { }
+                    res["alarm"] = new Dictionary<string, object> { { "class", alm.GetType().Name }, { "props", PropList(alm, true) }, { "children", kids } };
+                }
+                catch (Exception ex) { res["alarm"] = "<CreateAlarm error: " + string.Join(" | ", Program.Describe(ex)) + ">"; }
+            }
+            var mem = FindGt<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalMemoryTagManager>(gt);
+            if (mem != null)
+            {
+                try { res["memoryTag"] = PropList((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)mem.CreateMemoryTag(), true); }
+                catch (Exception ex) { res["memoryTag"] = "<error: " + ex.Message + ">"; }
+            }
             if (screens == null) { res["devices"] = "no IGraphicTerminalScreenManager among the project's children"; return res; }
             var devices = new Dictionary<string, object>();
             RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreen scr = null;
@@ -662,7 +696,11 @@ static class Commands
     {
         if (props == null) return;
         var list = t.PropertyList ?? new List<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalPropertyInfo>();
-        foreach (var kv in props)
+        // CCW clamps an object into the screen when Left/Top is set, using the size it has AT THAT MOMENT
+        // (default 100x100): set Width/Height first and Left/Top last, or Top 551 + height 44 becomes Top 500.
+        Func<string, int> rank = k => k.Equals("Width", StringComparison.OrdinalIgnoreCase) || k.Equals("Height", StringComparison.OrdinalIgnoreCase) ? 0
+            : k.Equals("Left", StringComparison.OrdinalIgnoreCase) || k.Equals("Top", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+        foreach (var kv in props.OrderBy(p => rank(p.Key)).ToList())
         {
             var pi = list.FirstOrDefault(p => string.Equals(p.Name, kv.Key, StringComparison.OrdinalIgnoreCase))
                   ?? list.FirstOrDefault(p => string.Equals(p.DesigntimeName, kv.Key, StringComparison.OrdinalIgnoreCase));
@@ -743,6 +781,32 @@ static class Commands
             else errors.Add("deleteScreens: no user screen named " + name);
         }
 
+        // Alarms: replaceAlarms deletes every existing alarm first; each item is created and its props set.
+        var almMgr = FindGt<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalAlarmManager>(gt);
+        if (Bool(a, "replaceAlarms", false) && almMgr != null)
+        {
+            int n = 0;
+            foreach (var old in ((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)almMgr).EnumChildren().ToList())
+            {
+                var oa = old as RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalAlarm;
+                if (oa != null && almMgr.DeleteAlarm(oa)) n++;
+            }
+            done.Add("deleted " + n + " existing alarms");
+        }
+        int ai = 0;
+        foreach (var o in List(a, "alarms"))
+        {
+            var d = (Dictionary<string, object>)o; var where = "alarms[" + (ai++) + "]";
+            try
+            {
+                var alm = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)almMgr.CreateAlarm();
+                if (!res.ContainsKey("alarmSchema")) res["alarmSchema"] = PropList(alm, true);
+                SetGtProps(alm, Dict(d, "props"), where, errors);
+                done.Add(where + " created alarm");
+            }
+            catch (Exception ex) { errors.Add(where + ": " + string.Join(" | ", Program.Describe(ex))); }
+        }
+
         // Tags are upserted by "Tag Name": an existing tag is updated in place, otherwise one is created.
         int i = 0;
         foreach (var o in List(a, "externalTags"))
@@ -804,8 +868,32 @@ static class Commands
                     try
                     {
                         var kind = (RA.CCW.AutomationInterface.GraphicTerminal.Types.EnumPanelDeviceType)Enum.Parse(typeof(RA.CCW.AutomationInterface.GraphicTerminal.Types.EnumPanelDeviceType), Req(od, "type"), true);
-                        var dev = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)scr.CreatePanelDevice(kind);
+                        var pd = scr.CreatePanelDevice(kind);
+                        var dev = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)pd;
                         SetGtProps(dev, Dict(od, "props"), ow, errors);
+                        // stateCount: grow/shrink the state list (multistate buttons/indicators). The LAST state is
+                        // the error state on CCW devices, so states are added/removed just before it.
+                        object scObj;
+                        if (od.TryGetValue("stateCount", out scObj) && scObj != null)
+                        {
+                            int want = Convert.ToInt32(scObj);
+                            try
+                            {
+                                int guard = 0;
+                                while (dev.EnumChildren().Count() > want && guard++ < 64)
+                                {
+                                    var kids = dev.EnumChildren().ToList();
+                                    var victim = kids.Count >= 2 ? kids[kids.Count - 2] : kids[kids.Count - 1];
+                                    if (!pd.DeleteState(victim)) { errors.Add(ow + ": DeleteState refused"); break; }
+                                }
+                                guard = 0;
+                                while (dev.EnumChildren().Count() < want && guard++ < 64)
+                                {
+                                    if (pd.CreateState() == null) { errors.Add(ow + ": CreateState returned null"); break; }
+                                }
+                            }
+                            catch (Exception ex) { errors.Add(ow + ": stateCount " + want + " -> " + string.Join(" | ", Program.Describe(ex))); }
+                        }
                         var states = dev.EnumChildren().ToList();
                         int k = 0;
                         foreach (var st in List(od, "states"))

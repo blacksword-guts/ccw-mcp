@@ -1,5 +1,5 @@
 // PanelView editor UI. State lives in S; every edit goes through mutate() (undo + dirty tracking + draft save).
-import { colorToCss, cssToColor, defaultObject, checkModel, parsePropType, newId } from "/hmi-editor/model.mjs";
+import { colorToCss, cssToColor, defaultObject, checkModel, parsePropType, enumName, newId } from "/hmi-editor/model.mjs";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -94,17 +94,20 @@ function uniqueName(base) {
 const anyDirty = () => { const d = S.dirty; return !!(d.screens.size || d.tags.size || d.deleteScreens.size || d.deleteTags.size); };
 
 // ---------------- enum helpers (stored values are names or numeric strings) ----------------
-function enumOptions(type, prop, isState = false, stateIdx = 0) {
-  const d = devSchema(type);
-  const list = !d ? [] : isState ? d.children[stateIdx] ?? d.children[0] ?? [] : d.props;
-  const p = (list.length ? list : S.schema?.screen ?? []).find((x) => x.name === prop);
-  const t = p ? parsePropType(p.type) : null;
-  return t?.kind === "enum" ? t.options : [];
-}
-function enumIdx(value, options) {
+// CCW enum numbers (NOT always 0..n-1: BACKCOLOR = 2, BORDER_LINE = 4). Stored values are numbers or names.
+const EN = {
+  align: { HLEFT_VTOP: 0, HLEFT_VCENTER: 1, HLEFT_VBOTTOM: 2, HCENTER_VTOP: 3, HCENTER_VCENTER: 4, HCENTER_VBOTTOM: 5, HRIGHT_VTOP: 6, HRIGHT_VCENTER: 7, HRIGHT_VBOTTOM: 8 },
+  fill: { NONE: 0, BACKCOLOR: 2, HLINES: 3, VLINES: 4, FDIAGONAL: 5, BDIAGONAL: 6, CROSSHATCH: 7, DCROSSHATCH: 8 },
+  border: { BORDER_NONE: 0, BORDER_RAISED: 1, BORDER_INSET: 2, BORDER_LINE: 4 },
+  shape: { RECTANGLE: 0, ROUNDED_RECTANGLE: 1, CIRCLE: 2, ELLIPSE: 3 },
+  stretch: { STRETCH_NONE: 0, STRETCH_STRETCH: 1, STRETCH_FIT: 2, STRETCH_FITIFLARGER: 3 },
+  orient: { ORIENTATION_AUTO: 0, ORIENTATION_LEFT: 1, ORIENTATION_BOTTOM: 2, ORIENTATION_RIGHT: 3, ORIENTATION_TOP: 4 },
+};
+function ev(value, map) {
   if (value === undefined || value === null || value === "") return -1;
-  if (/^\d+$/.test(String(value))) return Number(value);
-  return options.findIndex((o) => o.toLowerCase() === String(value).toLowerCase());
+  if (/^-?\d+$/.test(String(value))) return Number(value);
+  const k = Object.keys(map).find((n) => n.toLowerCase() === String(value).toLowerCase());
+  return k === undefined ? -1 : map[k];
 }
 
 // ---------------- rendering: objects ----------------
@@ -113,7 +116,7 @@ const ALIGN_V = ["flex-start", "center", "flex-end"];
 const TEXT_ALIGN = ["left", "left", "left", "center", "center", "center", "right", "right", "right"];
 
 function textStyle(p, fallbackColor = "#000") {
-  const a = enumIdx(p.Alignment, ["HLEFT_VTOP", "HLEFT_VCENTER", "HLEFT_VBOTTOM", "HCENTER_VTOP", "HCENTER_VCENTER", "HCENTER_VBOT", "HRIGHT_VTOP", "HRIGHT_VCENTER", "HRIGHT_VBOT"]);
+  const a = ev(p.Alignment, EN.align);
   const ai = a < 0 ? 4 : a;
   return `justify-content:${ALIGN_H[ai] ?? "center"};align-items:${ALIGN_V[ai % 3]};text-align:${TEXT_ALIGN[ai] ?? "center"};` +
     `font-family:${esc(p["Font Name"] || "Arial")},sans-serif;font-size:${num(p["Font Size"], 14)}px;font-weight:${truthy(p["Font Bold"]) ? 700 : 400};` +
@@ -122,21 +125,21 @@ function textStyle(p, fallbackColor = "#000") {
     `white-space:${truthy(p["Word Wrap"] ?? "True") ? "pre-wrap" : "pre"};padding:2px 4px;`;
 }
 function boxStyle(p, bgProp = "Background Color") {
-  const fill = enumIdx(p["Background Fill Style"], ["NONE", "BACKCOLOR"]);
+  const fill = ev(p["Background Fill Style"], EN.fill);
   const bg = fill === 0 || p[bgProp] === undefined ? "transparent" : colorToCss(p[bgProp]);
-  const bs = enumIdx(p["Border Style"], ["BORDER_NONE", "BORDER_RAISED", "BORDER_INSET", "BORDER_LINE"]);
+  const bs = ev(p["Border Style"], EN.border);
   const bw = num(p["Border Width"], 0);
   const bc = truthy(p["Use Background Color for Border"]) ? bg : colorToCss(p["Border Color"]);
   const border = bs > 0 && bw > 0 ? `border:${bw}px solid ${bc};` : "";
   const shadow = bs === 1 ? "box-shadow:inset 1px 1px rgba(255,255,255,.35),inset -2px -2px rgba(0,0,0,.35);" : bs === 2 ? "box-shadow:inset 2px 2px rgba(0,0,0,.35);" : "";
-  const shape = enumIdx(p.Shape, ["RECTANGLE", "ROUNDED_RECTANGLE", "CIRCLE", "ELLIPSE"]);
+  const shape = ev(p.Shape, EN.shape);
   const radius = shape === 1 ? `border-radius:${num(p["Corner Radius"], 12)}px;` : shape >= 2 ? "border-radius:50%;" : "";
   return `background:${bg};${border}${shadow}${radius}box-sizing:border-box;`;
 }
 const embedded = (t) => esc(t ?? "").replace(/\/\*[A-Z]:\d+\s+([^\s*]+)[^*]*\*\//g, (_, tag) => `<span class="tagref">«${esc(tag)}»</span>`);
 const imgUrl = (name) => `/api/image?name=${encodeURIComponent(name)}`;
 function imgHtml(name, stretch) {
-  const fit = ["none", "fill", "contain", "scale-down"][Math.max(0, enumIdx(stretch, ["STRETCH_NONE", "STRETCH_STRETCH", "STRETCH_FIT", "STRETCH_FITIFLARGER"]))] ?? "contain";
+  const fit = ["none", "fill", "contain", "scale-down"][Math.max(0, ev(stretch, EN.stretch))] ?? "contain";
   return `<img src="${imgUrl(name)}" alt="${esc(name)}" style="object-fit:${fit}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph',textContent:'image: '+this.alt+' (not a built-in image - only visible in CCW)'}))">`;
 }
 const STATEFUL = /PushButton|MultistateIndicator|EnableSecurity|ListIndicator/;
@@ -158,7 +161,7 @@ function renderObject(o) {
   if (/^String(Display|Entry)$/.test(t)) return `<div class="fill" style="${boxStyle(p)}${textStyle(p, "#fff")}">ABCDEF</div>`;
   if (t === "Image") return p["Image Name"] ? imgHtml(p["Image Name"], p["Image Stretch Mode"]) : `<div class="ph">Image (no image chosen)</div>`;
   if (t === "BarGraph") {
-    const dir = enumIdx(p["Fill From Direction"], ["ORIENTATION_AUTO", "ORIENTATION_LEFT", "ORIENTATION_BOTTOM", "ORIENTATION_RIGHT", "ORIENTATION_TOP"]);
+    const dir = ev(p["Fill From Direction"], EN.orient);
     const d = dir <= 0 ? (h >= w ? 2 : 1) : dir;
     const side = { 1: "left:0;top:0;bottom:0;width:60%", 2: "left:0;right:0;bottom:0;height:60%", 3: "right:0;top:0;bottom:0;width:60%", 4: "left:0;right:0;top:0;height:60%" }[d];
     return `<div class="fill" style="${boxStyle(p)}"><div style="position:absolute;${side};background:${colorToCss(p["Foreground Color"])}"></div></div>`;
@@ -174,7 +177,7 @@ function renderObject(o) {
   }
   if (/^(Rectangle|RoundedRectangle|Ellipse|Polygon|Border|Arc|Wedge|Line|Polyline|FreeForm)$/.test(t)) {
     const stroke = colorToCss(p["Line Color"] ?? p["Border Color"] ?? 0), sw = num(p["Line Width"] ?? p["Border Width"], 1);
-    const fill = enumIdx(p["Background Fill Style"], ["NONE", "BACKCOLOR"]) === 0 || p["Background Color"] === undefined ? "none" : colorToCss(p["Background Color"]);
+    const fill = ev(p["Background Fill Style"], EN.fill) === 0 || p["Background Color"] === undefined ? "none" : colorToCss(p["Background Color"]);
     const ve = `vector-effect="non-scaling-stroke" stroke="${stroke}" stroke-width="${sw}"`;
     const shape = {
       Rectangle: `<rect x="0" y="0" width="100" height="100" fill="${fill}" ${ve}/>`, Border: `<rect x="0" y="0" width="100" height="100" fill="none" ${ve}/>`,
@@ -293,8 +296,8 @@ function field(prop, value, schemaProp, scope) {
   let input;
   if (t.kind === "int" && /colou?r/i.test(prop)) input = `<input type="color" ${attrs} value="${colorToCss(value)}">`;
   else if (t.kind === "enum") {
-    const i = enumIdx(value, t.options);
-    input = `<select ${attrs}>${t.options.map((o, k) => `<option value="${esc(o)}" ${k === i ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+    const cur = enumName(value, t);
+    input = `<select ${attrs}>${t.options.map((o) => `<option value="${esc(o)}" ${o === cur ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
   } else if (t.kind === "bool") input = `<input type="checkbox" ${attrs} ${truthy(value) ? "checked" : ""}>`;
   else if (t.kind === "int" || t.kind === "number" || t.kind === "nullable") input = `<input type="number" ${attrs} value="${esc(value ?? "")}" step="${t.kind === "int" ? 1 : "any"}">`;
   else if (prop === "Text") input = `<textarea ${attrs} rows="2">${esc(value ?? "")}</textarea>`;

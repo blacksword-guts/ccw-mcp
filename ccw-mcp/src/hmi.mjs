@@ -142,10 +142,15 @@ const colors = (props = {}) => Object.fromEntries(Object.entries(props).map(([k,
  * Friendly HMI write input -> bridge hmi-apply args.
  *  tags:    [{ name, address, dataType (IEC, e.g. REAL), controller, description, access, props }]  (external tags)
  *  memory:  [{ name, dataType, description, props }]                                               (memory tags)
- *  screens: [{ name, number, replace, props, objects: [{ type, name, left, top, width, height, props, states:[props] }] }]
+ *  screens: [{ name, number, replace, props, objects: [{ type, name, left, top, width, height, props, states:[props], stateCount }] }]
+ *  alarms:  [{ trigger (HMI tag), message, kind: "fault"|"warning", ack, props }]  (replaceAlarms: delete all existing first)
+ *  deleteScreens / deleteTags: names
  * `props` are raw CCW property names ("Write Tag", "Font Size" ...) and win over the friendly fields.
+ * stateCount includes the error state (the last one): a 3-value indicator has stateCount 4.
  */
-export function toApplySpec({ tags = [], memory = [], screens = [], dryRun = false }, { defaultController = "PLC-1", plcType = () => null } = {}) {
+export const ALARM_COLORS = { fault: { back: "#D20000", fore: "#FFFFFF" }, warning: { back: "#F0B400", fore: "#000000" } };
+
+export function toApplySpec({ tags = [], memory = [], screens = [], alarms = [], replaceAlarms = false, deleteScreens = [], deleteTags = [], dryRun = false }, { defaultController = "PLC-1", plcType = () => null } = {}) {
   const dt = (t, address) => {
     const iec = (t ?? plcType(address) ?? "").toUpperCase();
     return HMI_DATA_TYPE[iec] ?? (iec.startsWith("MVVT_") ? t : undefined);
@@ -153,15 +158,21 @@ export function toApplySpec({ tags = [], memory = [], screens = [], dryRun = fal
   const drop = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null));
   return {
     dryRun,
+    deleteScreens, deleteTags, replaceAlarms,
+    alarms: alarms.map((a) => {
+      const c = ALARM_COLORS[a.kind ?? "fault"] ?? ALARM_COLORS.fault;
+      return { props: colors(drop({ Trigger: a.trigger, "Alarm Type": "ALARM_BIT", "Edge Detection": "ALARM_LEVEL", Value: 1, Message: a.message, Ack: a.ack ?? false, Display: true, Log: true, "Back Color": c.back, "Fore Color": c.fore, ...a.props })) };
+    }),
     externalTags: tags.map((t) => ({ props: drop({ "Tag Name": t.name, Controller: t.controller ?? defaultController, Address: t.address, "Data Type": dt(t.dataType, t.address), Description: t.description, Access: t.access, ...t.props }) })),
     memoryTags: memory.map((t) => ({ props: drop({ "Tag Name": t.name, "Data Type": dt(t.dataType), Description: t.description, ...t.props }) })),
     screens: screens.map((s) => ({
       replace: !!s.replace,
       props: colors(drop({ Name: s.name, "Screen Number": s.number, ...s.props })),
-      objects: (s.objects ?? []).map((o) => ({
+      objects: (s.objects ?? []).map((o) => drop({
         type: o.type,
         props: colors(drop({ Name: o.name, Left: o.left, Top: o.top, Width: o.width, Height: o.height, ...o.props })),
         states: (o.states ?? []).map((st) => ({ props: colors(st) })),
+        stateCount: o.stateCount,
       })),
     })),
   };
@@ -171,10 +182,13 @@ export function toApplySpec({ tags = [], memory = [], screens = [], dryRun = fal
 export function checkWriteSpec(spec, { width = 800, height = 600, knownTags = [] } = {}) {
   const issues = [];
   const tags = new Set([...knownTags, ...spec.externalTags.map((t) => t.props["Tag Name"]), ...spec.memoryTags.map((t) => t.props["Tag Name"])].filter(Boolean).map((t) => t.toLowerCase()));
+  const unknown = (v) => typeof v === "string" && v && !v.startsWith("$") && !tags.has(v.toLowerCase());
   for (const s of spec.screens) for (const o of s.objects) {
     const p = o.props, where = `${s.props.Name}/${p.Name ?? o.type}`;
     if (p.Left < 0 || p.Top < 0 || p.Left + (p.Width ?? 0) > width || p.Top + (p.Height ?? 0) > height) issues.push(`${where}: outside the ${width}x${height} screen`);
-    for (const [k, v] of Object.entries(p)) if (/tag$/i.test(k) && typeof v === "string" && v && !v.startsWith("$") && !tags.has(v.toLowerCase())) issues.push(`${where}: ${k} '${v}' is not an HMI tag (add it under tags)`);
+    const bags = [p, ...(o.states ?? []).map((st) => st.props ?? {})];
+    for (const bag of bags) for (const [k, v] of Object.entries(bag)) if (/tag$/i.test(k) && unknown(v)) issues.push(`${where}: ${k} '${v}' is not an HMI tag (add it under tags)`);
   }
+  for (const a of spec.alarms ?? []) if (unknown(a.props.Trigger)) issues.push(`alarm '${a.props.Message}': trigger '${a.props.Trigger}' is not an HMI tag`);
   return issues;
 }

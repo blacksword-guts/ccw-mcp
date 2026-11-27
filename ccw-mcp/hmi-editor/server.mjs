@@ -36,7 +36,7 @@ const modelFile = path.join(cacheDir, "model.json");
 // Schema depends only on the CCW install: key it on the GraphicTerminal assembly's timestamp.
 const gtDll = path.join(CCW_DIR, "PackagesToLoad", "RA.CCW.AutomationInterface.GraphicTerminal.dll");
 const schemaKey = fs.existsSync(gtDll) ? String(Math.round(fs.statSync(gtDll).mtimeMs)) : "unknown";
-const schemaFile = path.join(DATA_DIR, "hmi-editor", `schema-${schemaKey}.json`);
+const schemaFile = path.join(DATA_DIR, "hmi-editor", `schema-v2-${schemaKey}.json`);
 
 const readJson = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : null);
 const writeJson = (f, v) => fs.writeFileSync(f, JSON.stringify(v));

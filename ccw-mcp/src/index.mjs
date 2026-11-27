@@ -454,7 +454,8 @@ const hmiObject = z.object({
   type: z.string().describe("CCW panel device type: MomentaryPushButton, MaintainedPushButton, MultistatePushButton, LatchedPushButton, GotoScreen, NumericDisplay, NumericEntry, StringDisplay, Text, Image, BarGraph, MultistateIndicator, AnalogGauge, Rectangle, Ellipse, Line, Trend, AlarmList, ... (see ccw_hmi_info types or bridge hmi-schema)"),
   name: z.string().optional(), left: z.number().int().optional(), top: z.number().int().optional(), width: z.number().int().optional(), height: z.number().int().optional(),
   props: z.record(z.string(), z.any()).optional().describe("Raw CCW properties by display name, e.g. {'Write Tag':'Tank_Start','Font Size':18,'Number of Decimal Places':1,'Image Name':'VesselLarge.bmp'}. Colors as '#RRGGBB'. Enums by name (e.g. 'Fill From Direction':'ORIENTATION_BOTTOM')"),
-  states: z.array(z.record(z.string(), z.any())).optional().describe("Per-state properties in order (buttons, multistate indicators): [{Text:'START', Color:'#2E7D32'}, ...]"),
+  states: z.array(z.record(z.string(), z.any())).optional().describe("Per-state properties in order (buttons, multistate indicators): [{Text:'START', Color:'#2E7D32'}, ...]. The last state is the error state"),
+  stateCount: z.number().int().min(1).max(64).optional().describe("Number of states INCLUDING the trailing error state (multistate indicators/buttons; default 5 = 4 values + error)"),
 });
 
 tool("ccw_hmi_write", "Write PanelView 800 content: external tags (HMI tag -> PLC variable), memory tags and screens with objects (buttons, displays, bar graphs, images, text, shapes ...). Edits a throwaway copy of the HMI project via the Automation Interface, saves it, then copies the new .cha into the real project (Library.pvc untouched). Backs up first; solution must be closed in CCW. Only CCW's built-in images (systemImages in the result) - custom images cannot be imported headlessly. Build in CCW afterwards. ~35 s.", {
@@ -468,6 +469,15 @@ tool("ccw_hmi_write", "Write PanelView 800 content: external tags (HMI tag -> PL
     name: z.string(), number: z.number().int().optional(), replace: z.boolean().optional().describe("Delete an existing screen with this name first"),
     props: z.record(z.string(), z.any()).optional().describe("Raw screen properties, e.g. {'Background Color':'#1E2A38'}"), objects: z.array(hmiObject).optional(),
   })).optional(),
+  alarms: z.array(z.object({
+    trigger: z.string().describe("HMI tag (BOOL) that raises the alarm while 1"), message: z.string(),
+    kind: z.enum(["fault", "warning"]).optional().describe("fault = red, warning = amber (default fault)"),
+    ack: z.boolean().optional().describe("Require acknowledgement on the PanelView (default false - use when the PLC already latches/acks)"),
+    props: z.record(z.string(), z.any()).optional(),
+  })).optional().describe("PanelView alarms (alarm banner, alarm list, history)"),
+  replaceAlarms: z.boolean().optional().describe("Delete every existing PanelView alarm first"),
+  deleteScreens: z.array(z.string()).optional().describe("User screens to delete by name"),
+  deleteTags: z.array(z.string()).optional().describe("External/memory tags to delete by name"),
   dryRun: z.boolean().optional().describe("Apply in memory only and report errors; nothing is saved or copied"),
   backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => {
@@ -478,7 +488,7 @@ tool("ccw_hmi_write", "Write PanelView 800 content: external tags (HMI tag -> PL
   const warnings = checkWriteSpec(spec);
   for (const t of spec.externalTags) if (t.props.Address && !types.has(t.props.Address.toLowerCase().split(/[.[]/)[0])) warnings.push(`tag ${t.props["Tag Name"]}: PLC variable '${t.props.Address}' not found`);
   const run = async () => ({ ...(await (a.dryRun ? runBridge("hmi-apply", sln, spec) : runHmiWrite("hmi-apply", sln, spec))), warnings });
-  return a.dryRun ? run() : writeOp(a, `hmi-write-${(a.screens ?? []).map((s) => s.name).join("-") || "tags"}`, run);
+  return a.dryRun ? run() : writeOp(a, `hmi-write-${(a.screens ?? []).map((s) => s.name).join("-") || (a.alarms?.length ? "alarms" : "tags")}`, run);
 });
 
 async function exportVault(c, dir, includeHmi) {

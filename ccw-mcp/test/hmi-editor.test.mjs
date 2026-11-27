@@ -1,6 +1,6 @@
 // Unit tests for hmi-editor/model.mjs (no CCW needed): dump -> model -> save spec round trip.
 import assert from "node:assert/strict";
-import { colorToCss, cssToColor, screenSize, resolveType, dumpToModel, parsePropType, reduceSchema, defaultObject, writableProps, toSaveSpec, checkModel } from "../hmi-editor/model.mjs";
+import { colorToCss, cssToColor, screenSize, resolveType, dumpToModel, parsePropType, enumName, reduceSchema, defaultObject, writableProps, toSaveSpec, checkModel } from "../hmi-editor/model.mjs";
 
 const N = (props, children) => ({ key: null, props, ...(children !== undefined ? { children } : {}) });
 
@@ -54,7 +54,10 @@ assert.equal(ov.objects[1].states.length, 3);
 assert.equal(ov.origName, "Overview");
 
 // schema
-assert.deepEqual(parsePropType("enum EnumShape {RECTANGLE,ROUNDED_RECTANGLE}"), { kind: "enum", name: "EnumShape", options: ["RECTANGLE", "ROUNDED_RECTANGLE"] });
+assert.deepEqual(parsePropType("enum EnumShape {RECTANGLE,ROUNDED_RECTANGLE}"), { kind: "enum", name: "EnumShape", options: ["RECTANGLE", "ROUNDED_RECTANGLE"], values: [0, 1] });
+assert.deepEqual(parsePropType("enum EnumBorderStyle {BORDER_NONE=0,BORDER_LINE=4}").values, [0, 4]);
+assert.equal(enumName("4", parsePropType("enum EnumBorderStyle {BORDER_NONE=0,BORDER_LINE=4}")), "BORDER_LINE");
+assert.equal(enumName("border_none", parsePropType("enum EnumBorderStyle {BORDER_NONE=0,BORDER_LINE=4}")), "BORDER_NONE");
 assert.equal(parsePropType("UInt32").kind, "int");
 assert.equal(parsePropType("Boolean").kind, "bool");
 assert.equal(parsePropType("Nullable`1").kind, "nullable");
