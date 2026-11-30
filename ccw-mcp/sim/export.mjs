@@ -13,8 +13,9 @@ import { readCachedModel, chaFileOf, IMAGE_DIR } from "../hmi-editor/cache.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 
-// Modules in dependency order (ids are paths relative to the package root).
-const MODULES = ["src/ladder.mjs", "sim/st.mjs", "sim/runtime.mjs", "sim/session.mjs", "sim/plants/sanitizer_centrifuge.mjs",
+// Modules to bundle (ids are paths relative to the package root); every plant model in sim/plants/ is included (not the "_" templates).
+const PLANT_FILES = fs.readdirSync(path.join(here, "plants")).filter((f) => f.endsWith(".mjs") && f !== "index.mjs" && !f.startsWith("_")).sort().map((f) => `sim/plants/${f}`);
+const MODULES = ["src/ladder.mjs", "sim/st.mjs", "sim/runtime.mjs", "sim/session.mjs", ...PLANT_FILES,
   "sim/plants/index.mjs", "sim/scenarios.mjs", "src/hmi.mjs", "hmi-editor/model.mjs", "hmi-editor/render.mjs", "sim/hmi.mjs", "sim/ui/app.js"];
 
 /** PanelView screens for the snapshot: the cached HMI model + the built-in images it uses, as data URLs. */

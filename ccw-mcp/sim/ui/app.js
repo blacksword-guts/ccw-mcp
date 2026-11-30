@@ -1,7 +1,7 @@
 // Virtual staging UI: runs the CCW project on the virtual PLC in the browser and draws the plant.
 import { createSession, fmtTime } from "/sim/session.mjs";
 import { pickPlant } from "/sim/plants/index.mjs";
-import { SCENARIOS } from "/sim/scenarios.mjs";
+import { scenariosFor } from "/sim/scenarios.mjs";
 import { createPanel, checkPanel } from "/sim/hmi.mjs";
 import { renderObject } from "/hmi-editor/render.mjs";
 import { colorToCss } from "/hmi-editor/model.mjs";
@@ -18,11 +18,10 @@ const el = (tag, attrs = {}, ...kids) => {
 const cls = (node, name, on) => node && node.classList.toggle(name, !!on);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-let bundle, plantModule, meta, ses, stamp = 0;
+let bundle, plantModule, meta, ses, stamp = 0, SCENARIOS = [];
 // A static snapshot (npm run sim:export) embeds the project; otherwise the local server serves it.
 const STATIC = document.getElementById("bundle-data");
 let speed = 1, lastTs = null, tab = "events";
-const angles = { pump: 0, blower: 0, drum: 0 };
 let lastSlow = 0, lastPanel = 0, shownEvents = -1;
 
 // ------------------------------------------------------------------ load
@@ -32,6 +31,7 @@ async function load(first) {
   bundle = data;
   plantModule = pickPlant(bundle);
   meta = plantModule.meta;
+  SCENARIOS = scenariosFor(plantModule);
   const oldFaults = ses?.plant.faults;
   const oldCfg = ses?.plant.cfg;
   ses = createSession(bundle, plantModule, { plant: oldCfg ? { ...oldCfg } : undefined });
@@ -215,7 +215,8 @@ $("pvLoad").addEventListener("click", async () => {
 function buildStatic() {
   // modes
   const mb = $("modeBtns"); mb.replaceChildren();
-  for (const [v, name] of Object.entries(meta.modes.names)) mb.append(el("button", { "data-mode": v, onclick: () => ses.plc.set(meta.modes.request, Number(v)) }, name));
+  cls(mb, "hidden", !meta.modes);
+  if (meta.modes) for (const [v, name] of Object.entries(meta.modes.names)) mb.append(el("button", { "data-mode": v, onclick: () => ses.plc.set(meta.modes.request, Number(v)) }, name));
   // sequence cards
   const sc = $("seqCards"); sc.replaceChildren();
   for (const [tag, s] of Object.entries(meta.steps)) {
@@ -227,11 +228,21 @@ function buildStatic() {
   // commands
   const cb = $("cmdBtns"); cb.replaceChildren();
   for (const c of meta.commands) cb.append(el("button", { onclick: () => { ses.press(c.tag); ses.log("info", `HMI: ${c.label}`); } }, c.label));
+  // plant buttons (ACK, E-stop ...): meta.buttons = [{ id, label, title, style, press(plant), on(plant) }]
+  const pb = $("plantBtns"); pb.replaceChildren();
+  for (const b of meta.buttons ?? []) pb.append(el("button", { id: `pb-${b.id}`, class: b.style ?? "", title: b.title ?? "", onclick: () => { const msg = b.press(ses.plant); ses.log("info", msg || b.label); } }, b.label));
+  cls($("autoOpLabel"), "hidden", !plantModule.createAutoOperator);
+  // process drawing: plantModule.drawing = { svg, render(ses, root, { speed, realMs }) }
+  const pp = $("procPanel");
+  cls(pp, "hidden", !plantModule.drawing);
+  pp.innerHTML = plantModule.drawing?.svg ?? "";
   // manual toggles
   const man = $("manBtns"); man.replaceChildren();
+  cls($("manualBox"), "hidden", !meta.manual.length);
   for (const m of meta.manual) man.append(el("button", { "data-tag": m.tag, onclick: (e) => { const v = !ses.plc.get(m.tag); ses.plc.set(m.tag, v); cls(e.currentTarget, "on", v); } }, m.label));
   // faults
   const fl = $("faultList"); fl.replaceChildren();
+  cls($("faultPanel"), "hidden", !meta.faults.length);
   let grp = null;
   for (const f of meta.faults) {
     if (f.group !== grp) { grp = f.group; fl.append(el("div", { class: "grp" }, grp)); }
@@ -263,8 +274,7 @@ function buildStatic() {
     sp.append(el("label", { title: s.tag }, `${s.label}${s.unit === "time" ? " (s)" : s.unit ? ` (${s.unit})` : ""}`, inp));
   }
   // trend legend
-  const colors = ["#2f5d9e", "#c62828", "#1f8a4c"];
-  $("trendLegend").replaceChildren(...meta.trends.map((t, i) => el("span", {}, el("i", { style: `background:${colors[i]}` }), t.label)));
+  $("trendLegend").replaceChildren(...meta.trends.map((t, i) => el("span", {}, el("i", { style: `background:${TREND_COLORS[i % TREND_COLORS.length]}` }), `${t.label} (0-${t.max})`)));
   // scenarios
   const sl = $("scenarioList"); sl.replaceChildren();
   for (const s of SCENARIOS) {
@@ -285,18 +295,21 @@ function buildCheck() {
   b.append(el("h3", {}, "Scan order"));
   b.append(el("div", { class: "mono" }, ses.plc.programs.map((p, i) => `${i + 1}. ${p.name} (${p.language})`).join("   ")));
   if (bundle.pous.some((p) => p.type !== "program")) b.append(el("div", { class: "mono muted" }, "Function blocks: " + bundle.pous.filter((p) => p.type !== "program").map((p) => p.name).join(", ")));
-  b.append(el("h3", {}, "Plant model assumptions (edit to match the real machine)"));
+  // plant model settings: plantModule.config = [{ key, label, options?: [[value, text]] }], plantModule.assumptions = text
+  const conf = plantModule.config ?? [];
+  b.append(el("h3", {}, `Plant model: ${meta.title}${conf.length ? " (edit to match the real machine)" : ""}`));
   const pc = el("div", { class: "plantcfg" });
-  const labels = { tankGal: "Tank volume at 100 % (gal)", coldGpm: "Cold supply (gpm)", hotGpm: "Hot supply (gpm)", drainGpmFull: "Drain at full tank (gpm)", coldF: "Cold water (°F)", hotF: "Hot water (°F)", ambientF: "Ambient (°F)", tankLidTravelS: "Tank lid travel (s)", centLidTravelS: "Centrifuge lid travel (s)", centAccelS: "VFD3 accel 0-100 % (s)", centDecelS: "VFD3 decel (s)", centCoastTauS: "Drum coast time constant (s)", pumpAccelS: "VFD2 accel (s)", blowerAccelS: "VFD1 accel (s)" };
-  for (const [k, lab] of Object.entries(labels)) {
-    pc.append(el("label", {}, lab, el("input", { type: "number", step: "any", value: ses.plant.cfg[k], onchange: (e) => { ses.plant.cfg[k] = Number(e.target.value); ses.log("info", `Plant: ${lab} = ${e.target.value}`); } })));
+  for (const c of conf) {
+    const set = (v) => { ses.plant.cfg[c.key] = v; ses.log("info", `Plant: ${c.label} = ${v}`); };
+    const input = c.options
+      ? el("select", { onchange: (e) => set(e.target.value) }, ...c.options.map(([v, t]) => el("option", { value: v }, t)))
+      : el("input", { type: "number", step: "any", value: ses.plant.cfg[c.key], onchange: (e) => set(Number(e.target.value)) });
+    if (c.options) input.value = ses.plant.cfg[c.key];
+    pc.append(el("label", {}, c.label, input));
   }
-  const sel = el("select", { onchange: (e) => { ses.plant.cfg.lidValve = e.target.value; ses.log("info", `Plant: lid valves ${e.target.value}`); } },
-    el("option", { value: "detented" }, "5/2 double solenoid, detented"), el("option", { value: "blocked" }, "5/3 closed centre"));
-  sel.value = ses.plant.cfg.lidValve;
-  pc.append(el("label", {}, "Lid valves", sel));
-  b.append(pc);
-  b.append(el("p", { class: "muted" }, "Also assumed: SR1 resets on the ACK button after the E-stop is pulled out; STO lets the drives coast; the SR3 lock is power-to-unlock and its unlock coil is wired through the SSM standstill contact; the vibration switch trips above 30 % speed with an unbalanced load; the field supply powers the solenoids and valves."));
+  if (conf.length) b.append(pc);
+  if (plantModule.assumptions) b.append(el("p", { class: "muted" }, plantModule.assumptions));
+  if (!plantModule.drawing && !meta.faults.length) b.append(el("p", { class: "muted" }, "No machine model for this project: inputs only change when you force them in the I/O tab. See docs/plant-models.md to write one."));
 }
 
 // ------------------------------------------------------------------ controls
@@ -308,9 +321,7 @@ $("btnCold").addEventListener("click", () => { ses.reset("cold"); pv?.reset(); s
 $("btnPower").addEventListener("click", () => { ses.reset("power"); pv?.reset(); syncInputs(); });
 $("btnReload").addEventListener("click", () => load(false).catch(showError));
 if (STATIC) $("btnReload").classList.add("hidden");
-$("btnAck").addEventListener("click", () => { ses.plant.pressAck(400); ses.log("info", "ACK pushbutton"); });
-$("btnEstop").addEventListener("click", () => { const p = !ses.plant.estopPressed; ses.plant.setEstop(p); ses.log(p ? "warning" : "info", p ? "E-stop pressed" : "E-stop pulled out (press ACK to reset SR1)"); });
-$("autoOp").addEventListener("change", (e) => { ses.autoOperator = e.target.checked ? plantModule.createAutoOperator() : null; ses.log("info", `Auto operator ${e.target.checked ? "on" : "off"}`); });
+$("autoOp").addEventListener("change", (e) => { ses.autoOperator = e.target.checked && plantModule.createAutoOperator ? plantModule.createAutoOperator() : null; ses.log("info", `Auto operator ${e.target.checked ? "on" : "off"}`); });
 for (const b of document.querySelectorAll("#tabNav button")) b.addEventListener("click", () => {
   tab = b.dataset.tab;
   for (const x of document.querySelectorAll("#tabNav button")) cls(x, "on", x === b);
@@ -351,79 +362,19 @@ function frame(ts) {
   lastTs = ts;
   if (ses && speed > 0 && !ses.plc.fault) {
     ses.advance(dt * speed);
-    const realS = dt / 1000;
-    const s = ses.plant.s;
-    // visual rotation: proportional to speed, capped so high sim speeds don't alias into a blur
-    angles.pump = (angles.pump + Math.min(s.recirc * 7 * realS * Math.min(speed, 3), 40)) % 360;
-    angles.blower = (angles.blower + Math.min(s.blower * 7 * realS * Math.min(speed, 3), 40)) % 360;
-    angles.drum = (angles.drum + Math.min(s.cent * 9 * realS * Math.min(speed, 3), 50)) % 360;
   }
   if (ses) {
     pv?.tick();
-    renderProcess();
+    renderProcess(speed > 0 ? dt : 0);
     if (ts - lastPanel > 120) { lastPanel = ts; renderPanel(); }
     if (ts - lastSlow > 200) { lastSlow = ts; renderSlow(); }
   }
   requestAnimationFrame(frame);
 }
 
-const lvlY = (pct) => 460 - (Math.max(0, Math.min(100, pct)) / 100) * 308;
-function renderProcess() {
-  const { plc, plant } = ses;
-  const s = plant.s, G = plc.G, f = plant.faults;
-  // tank water
-  const h = (s.levelPct / 100) * 308;
-  $("water").setAttribute("y", 460 - h); $("water").setAttribute("height", h);
-  $("tankLevelTxt").textContent = `${s.levelPct.toFixed(1)} %`;
-  $("tankTempTxt").textContent = `${s.tempF.toFixed(1)} °F  ·  ${(s.vol).toFixed(1)} gal`;
-  $("tankWetTxt").textContent = s.vol < 1 && s.wet > 0.01 ? `drying · ${(s.wet * 100).toFixed(0)} % wet` : "";
-  const hi = plc.get("CFG_Tank_High_Level_Pct"), sp = plc.get("CFG_Tank_Fill_Level_Pct");
-  if (hi != null) { $("hiLine").setAttribute("y1", lvlY(hi)); $("hiLine").setAttribute("y2", lvlY(hi)); }
-  if (sp != null) { $("spLine").setAttribute("y1", lvlY(sp)); $("spLine").setAttribute("y2", lvlY(sp)); }
-  $("spillTxt").textContent = s.spilledGal > 0.05 ? `OVERFLOW ${s.spilledGal.toFixed(1)} gal on the floor` : "";
-  // lids
-  $("tankLid").setAttribute("transform", `rotate(${-s.tankLid * 72} 226 144)`);
-  cls($("tankLid"), "moving", s.tankLid > 0.01 && s.tankLid < 0.99);
-  $("centLid").setAttribute("transform", `rotate(${-s.centLid * 78} 676 224)`);
-  cls($("centLid"), "moving", s.centLid > 0.01 && s.centLid < 0.99);
-  // valves + pipes
-  cls($("vV1"), "open", s.v1); cls($("vV2"), "open", s.v2); cls($("vV3"), "open", s.v3);
-  cls($("pipeCold"), "flow", s.v1 && !f.slowFill || (s.v1 && f.slowFill));
-  cls($("pipeHot"), "flow", s.v2);
-  cls($("pipeDrain"), "flow", s.v3 && s.vol > 0.05);
-  cls($("pipeRecirc"), "flow", s.recirc > 1 && s.vol > 1);
-  cls($("ductBlower"), "flow", s.blower > 1);
-  // sensors (what the PLC sees)
-  cls($("sPX1"), "on", G._IO_EM_DI_05); cls($("sPX2"), "on", G._IO_EM_DI_06); cls($("sPX4"), "on", G._IO_EM_DI_04);
-  cls($("sVIB"), "on", G._IO_EM_DI_03); cls($("sVIB"), "bad", !G._IO_EM_DI_03);
-  cls($("sZERO"), "on", G._IO_EM_DI_10);
-  cls($("solSV1A"), "on", G._IO_EM_DO_00); cls($("solSV1B"), "on", G._IO_EM_DO_01);
-  cls($("solSV2A"), "on", G._IO_EM_DO_02); cls($("solSV2B"), "on", G._IO_EM_DO_03); cls($("solS3"), "on", G._IO_EM_DO_09);
-  // transmitters
-  const mA = (raw) => (Number(raw) || 0) / 1000;
-  $("lt1Txt").textContent = `${mA(G._IO_X1_AI_00).toFixed(2)} mA`; cls($("lt1Txt").parentNode, "bad", f.lt1Fail || f.lt1Stuck || plc.get("AI_Tank_Level_Fault"));
-  $("tt1Txt").textContent = `${mA(G._IO_X1_AI_01).toFixed(2)} mA`; cls($("tt1Txt").parentNode, "bad", f.tt1Fail || plc.get("AI_Tank_Temp_Fault"));
-  // machines
-  $("pumpRot").setAttribute("transform", `rotate(${angles.pump})`);
-  $("blowerRot").setAttribute("transform", `rotate(${angles.blower})`);
-  $("drumRot").setAttribute("transform", `rotate(${angles.drum})`);
-  cls($("pump"), "run", s.recirc > 1); cls($("pump"), "bad", f.vfd2Fault);
-  cls($("blower"), "run", s.blower > 1); cls($("blower"), "bad", f.vfd1Fault);
-  cls($("drum"), "run", s.cent > 0.5);
-  const ao = (k) => ((Number(G[k]) || 0) / 100).toFixed(0);
-  $("recircTxt").textContent = `K4 ${G._IO_P3_DO_01 ? "ON" : "off"} · ref ${ao("_IO_X2_AO_01")} % · actual ${s.recirc.toFixed(0)} %`;
-  $("blowerTxt").textContent = `K3 ${G._IO_P3_DO_00 ? "ON" : "off"} · ref ${ao("_IO_X2_AO_00")} % · actual ${s.blower.toFixed(0)} %`;
-  $("centTxt").textContent = `K5 ${G._IO_P3_DO_02 ? "ON" : "off"} · ref ${ao("_IO_X2_AO_02")} % · actual ${s.cent.toFixed(1)} %`;
-  cls($("lock"), "locked", s.locked);
-  $("shackle").setAttribute("d", s.locked ? "M-7 0 V-8 A7 7 0 0 1 7 -8 V0" : "M-7 0 V-8 A7 7 0 0 1 7 -8 V-14");
-  // utilities
-  cls($("chipField"), "bad", f.fieldLoss); cls($("chipAir"), "bad", f.lowAir); cls($("chipSR1"), "bad", s.sr1Tripped);
-  // stack light
-  cls($("lampRed"), "on", s.stack.red); cls($("lampAmber"), "on", s.stack.amber); cls($("lampGreen"), "on", s.stack.green);
-  cls($("hornWaves"), "on", s.stack.horn);
-  // buttons
-  cls($("btnAck"), "pressed", plant.now < plant.ackUntil);
-  cls($("btnEstop"), "pressed", plant.estopPressed);
+function renderProcess(realMs) {
+  if (plantModule.drawing) plantModule.drawing.render(ses, $("procPanel"), { speed, realMs: ses.plc.fault ? 0 : realMs });
+  for (const b of meta.buttons ?? []) cls($(`pb-${b.id}`), "pressed", b.on?.(ses.plant));
 }
 
 function renderSlow() {
@@ -437,10 +388,10 @@ function renderSlow() {
   const active = meta.alarms.filter((a) => plc.get(a.tag));
   const ban = $("alarmBanner");
   const worst = active.find((a) => !a.warning) || active[0];
-  ban.textContent = worst ? `${worst.warning ? "WARNING" : "ALARM"}: ${worst.text}${active.length > 1 ? `  (+${active.length - 1} more)` : ""}${plc.get("VAR_Horn") ? "  ·  horn" : ""}` : "";
+  ban.textContent = worst ? `${worst.warning ? "WARNING" : "ALARM"}: ${worst.text}${active.length > 1 ? `  (+${active.length - 1} more)` : ""}` : "";
   cls(ban, "hidden", !worst); cls(ban, "warn", worst && worst.warning);
   // mode
-  const mode = plc.get(meta.modes.tag);
+  const mode = meta.modes ? plc.get(meta.modes.tag) : undefined;
   for (const b of $("modeBtns").children) cls(b, "on", Number(b.dataset.mode) === mode);
   // sequence cards
   for (const [tag, s] of Object.entries(meta.steps)) {
@@ -477,14 +428,14 @@ function renderAlarms() {
     const on = ses.plc.get(a.tag);
     return `<tr class="${on ? (a.warning ? "warning" : "alarm") : ""}"><td class="k">${on ? (a.warning ? "WARN" : "ACTIVE") : "ok"}</td><td class="x">${esc(a.text)}</td><td class="mono muted">${a.tag}</td></tr>`;
   });
-  $("alarmTable").tBodies[0].innerHTML = rows.join("") + `<tr><td colspan="3" class="muted">Latched alarms clear on ACK once their condition is gone. Horn: ${ses.plc.get("VAR_Horn") ? "ON" : "off"}.</td></tr>`;
+  $("alarmTable").tBodies[0].innerHTML = rows.join("") || `<tr><td colspan="3" class="muted">No alarm tags known (the plant model lists none and the project has no VAR_Alm_* / VAR_Wrn_* globals).</td></tr>`;
 }
 function fmtVal(v) { return typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(3)) : v && typeof v === "object" ? "{FB}" : String(v); }
 function renderIo() {
   for (const p of meta.io) {
     const c = $(`iov-${p.tag}`); if (!c || c === editing) continue;
     const v = ses.plc.get(p.tag);
-    c.textContent = p.analog ? `${v}  (${p.dir === "in" ? ((v || 0) / 1000).toFixed(2) + " mA" : ((v || 0) / 1000).toFixed(2) + " V"})` : fmtVal(v);
+    c.textContent = p.format ? `${fmtVal(v)}  (${p.format(v)})` : fmtVal(v);
     cls(c, "true", v === true);
     cls($(`io-${p.tag}`), "forced", ses.forces.has(p.tag.toUpperCase()));
   }
@@ -529,6 +480,7 @@ function editInline(cell, current, apply, cancel) {
   inp.addEventListener("blur", () => finish(true));
 }
 
+const TREND_COLORS = ["#2f5d9e", "#c62828", "#1f8a4c", "#8e44ad", "#d97706", "#0e7490"];
 function renderTrend() {
   const c = $("trend");
   const w = c.clientWidth, h = c.height;
@@ -543,9 +495,8 @@ function renderTrend() {
   ctx.strokeStyle = "#e3e5e8"; ctx.fillStyle = "#6b7280"; ctx.font = "11px system-ui"; ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) { const y = pad.t + (i / 4) * (h - pad.t - pad.b); ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke(); ctx.fillText(`${100 - i * 25}%`, 4, y + 4); }
   for (let m = Math.ceil(tStart / 300000) * 300000; m <= tEnd; m += 300000) { const x = X(m); ctx.beginPath(); ctx.moveTo(x, pad.t); ctx.lineTo(x, h - pad.b); ctx.stroke(); ctx.fillText(fmtTime(m), x - 12, h - 6); }
-  const colors = ["#2f5d9e", "#c62828", "#1f8a4c"];
   meta.trends.forEach((tr, i) => {
-    ctx.strokeStyle = colors[i]; ctx.lineWidth = 2; ctx.beginPath();
+    ctx.strokeStyle = TREND_COLORS[i % TREND_COLORS.length]; ctx.lineWidth = 2; ctx.beginPath();
     let started = false;
     for (const row of data) {
       if (row.t < tStart) continue;
@@ -554,7 +505,8 @@ function renderTrend() {
     }
     ctx.stroke();
   });
-  ctx.fillStyle = "#6b7280"; ctx.fillText("scale: level 0-100 %, temperature 0-200 °F, centrifuge 0-100 %", pad.l + 6, pad.t + 12);
+  ctx.fillStyle = "#6b7280";
+  ctx.fillText(meta.trends.length ? "each pen scaled 0 to its max (see legend)" : "no trend pens: the plant model lists none", pad.l + 6, pad.t + 12);
 }
 
 let stampBusy = false, lastStamp = 0;

@@ -6,7 +6,7 @@
 import { loadBundle } from "./project.mjs";
 import { createSession, fmtTime } from "./session.mjs";
 import { pickPlant } from "./plants/index.mjs";
-import { SCENARIOS } from "./scenarios.mjs";
+import { scenariosFor, COMMON } from "./scenarios.mjs";
 import { checkPanel } from "./hmi.mjs";
 import { resolveSolution } from "../src/solution.mjs";
 import { readCachedModel } from "../hmi-editor/cache.mjs";
@@ -17,11 +17,13 @@ const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : nu
 const positional = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1] === "--scenario"));
 const solution = positional[0] || process.env.CCW_SOLUTION;
 
-if (flag("--list")) { for (const s of SCENARIOS) console.log(`${s.id.padEnd(22)} ${s.title}`); process.exit(0); }
+if (flag("--list") && !solution) { for (const s of COMMON) console.log(`${s.id.padEnd(22)} ${s.title}`); console.log("(pass a solution to also list its plant model's scenarios)"); process.exit(0); }
 if (!solution) { console.error("usage: node sim/run.mjs <solution.ccwsln|folder> [--scenario id,...] [--verbose]"); process.exit(2); }
 
 const bundle = loadBundle(solution);
 const plantModule = pickPlant(bundle);
+const SCENARIOS = scenariosFor(plantModule);
+if (flag("--list")) { for (const s of SCENARIOS) console.log(`${s.id.padEnd(22)} ${s.title}`); process.exit(0); }
 const want = opt("--scenario")?.split(",");
 const list = SCENARIOS.filter((s) => !want || want.includes(s.id));
 

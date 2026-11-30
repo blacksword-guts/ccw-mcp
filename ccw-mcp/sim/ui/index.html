@@ -10,7 +10,7 @@
 <header class="top">
   <div class="brand">
     <div class="title">Virtual staging <span id="projName" class="muted">loading…</span></div>
-    <div class="sub" id="projSub">Reads the CCW project, runs its programs on a virtual Micro850, and drives a model of the panel.</div>
+    <div class="sub" id="projSub">Reads the CCW project, runs its programs on a virtual Micro850, and drives a plant model.</div>
   </div>
   <div class="clock">
     <div class="big mono" id="simClock">0:00</div>
@@ -37,109 +37,7 @@
 
 <main class="grid">
   <div class="left">
-  <section class="panel process">
-    <svg id="proc" viewBox="0 0 1000 560" aria-label="Process view">
-      <defs>
-        <clipPath id="tankClip"><path d="M232 152 H448 V420 Q448 460 408 460 H272 Q232 460 232 420 Z"/></clipPath>
-        <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#6b7280"/></marker>
-      </defs>
-
-      <!-- utilities status -->
-      <g class="chips" transform="translate(14,14)">
-        <g id="chipField"><rect width="96" height="22" rx="11"/><text x="48" y="15">24 V field</text></g>
-        <g id="chipAir" transform="translate(104,0)"><rect width="64" height="22" rx="11"/><text x="32" y="15">Air</text></g>
-        <g id="chipSR1" transform="translate(176,0)"><rect width="104" height="22" rx="11"/><text x="52" y="15">SR1 E-stop</text></g>
-      </g>
-
-      <!-- supply lines -->
-      <text x="20" y="168" class="lbl">Domestic cold</text>
-      <path id="pipeCold" class="pipe" d="M20 180 H232"/>
-      <text x="20" y="208" class="lbl">Hot water</text>
-      <path id="pipeHot" class="pipe" d="M20 220 H232"/>
-      <g id="vV1" class="valve" transform="translate(130,180)"><path d="M-12 -9 L12 9 L12 -9 L-12 9 Z"/><text y="-14" class="tag">V1</text></g>
-      <g id="vV2" class="valve" transform="translate(130,220)"><path d="M-12 -9 L12 9 L12 -9 L-12 9 Z"/><text y="-14" class="tag">V2</text></g>
-
-      <!-- tank -->
-      <g clip-path="url(#tankClip)">
-        <rect id="water" x="230" y="460" width="220" height="0" class="water"/>
-      </g>
-      <path class="vessel" d="M232 152 V420 Q232 460 272 460 H408 Q448 460 448 420 V152"/>
-      <g id="tankLid" class="lid"><rect x="226" y="138" width="228" height="12" rx="3"/></g>
-      <text x="340" y="292" id="tankLevelTxt" class="vesselTxt">0.0 %</text>
-      <text x="340" y="316" id="tankTempTxt" class="vesselSub">70 °F</text>
-      <text x="340" y="338" id="tankWetTxt" class="vesselSub"></text>
-      <text x="282" y="486" class="lbl c">Sanitize tank</text>
-      <line id="hiLine" x1="232" x2="448" class="hiline"/>
-      <line id="spLine" x1="232" x2="448" class="spline"/>
-
-      <!-- tank sensors -->
-      <g id="sPX1" class="sensor" transform="translate(150,142)"><circle r="6"/><text x="10" y="4">PX1 closed</text></g>
-      <g id="sPX2" class="sensor" transform="translate(150,120)"><circle r="6"/><text x="10" y="4">PX2 open</text></g>
-      <g id="solTank" transform="translate(242,104)">
-        <g id="solSV1A" class="sol"><rect width="46" height="18" rx="4"/><text x="23" y="13">SV1A</text></g>
-        <g id="solSV1B" class="sol" transform="translate(52,0)"><rect width="46" height="18" rx="4"/><text x="23" y="13">SV1B</text></g>
-      </g>
-      <g class="xmtr" transform="translate(136,290)"><rect width="84" height="40" rx="5"/><text x="42" y="16" class="tag">LT1</text><text id="lt1Txt" x="42" text-anchor="middle" y="32" class="mono s">4.00 mA</text></g>
-      <path class="sig" d="M220 310 H232"/>
-      <g class="xmtr" transform="translate(136,370)"><rect width="84" height="40" rx="5"/><text x="42" y="16" class="tag">TT1</text><text id="tt1Txt" x="42" text-anchor="middle" y="32" class="mono s">4.00 mA</text></g>
-      <path class="sig" d="M220 390 H232"/>
-
-      <!-- recirc -->
-      <path id="pipeRecirc" class="pipe" d="M448 440 H560 V470 M580 470 H610 V200 H448"/>
-      <g id="pump" class="machine" transform="translate(560,470)"><circle r="22"/><g id="pumpRot"><path d="M0 -14 L4 0 L0 14 L-4 0 Z"/><path d="M-14 0 L0 4 L14 0 L0 -4 Z"/></g></g>
-      <text x="560" y="512" class="lbl c">Recirc pump · VFD2 · K4</text>
-      <text x="560" y="528" id="recircTxt" class="mono s c">0 %</text>
-
-      <!-- blower -->
-      <path id="ductBlower" class="duct" d="M448 168 H520"/>
-      <g id="blower" class="machine" transform="translate(546,168)"><circle r="24"/><g id="blowerRot"><path d="M0 0 L6 -18 L-6 -18 Z"/><path d="M0 0 L15.6 9 L9.6 19.4 Z" /><path d="M0 0 L-15.6 9 L-9.6 19.4 Z"/></g></g>
-      <text x="546" y="116" class="lbl c">Dry blower · VFD1 · K3</text>
-      <text x="546" y="132" id="blowerTxt" class="mono s c">0 %</text>
-
-      <!-- drain -->
-      <path id="pipeDrain" class="pipe" d="M340 460 V540"/>
-      <g id="vV3" class="valve" transform="translate(340,500) rotate(90)"><path d="M-12 -9 L12 9 L12 -9 L-12 9 Z"/></g>
-      <text x="356" y="504" class="tag">V3 drain</text>
-      <text x="356" y="532" id="spillTxt" class="warnTxt"></text>
-
-      <!-- operator handoff -->
-      <path d="M470 300 C540 260 600 260 660 300" class="handoff" marker-end="url(#arrow)"/>
-      <text x="532" y="324" class="lbl c">operator moves parts</text>
-
-      <!-- centrifuge -->
-      <rect x="680" y="232" width="200" height="200" rx="16" class="vessel housing"/>
-      <g id="drum" transform="translate(780,332)">
-        <circle r="74" class="drum"/>
-        <g id="drumRot"><line x1="-70" y1="0" x2="70" y2="0"/><line x1="0" y1="-70" x2="0" y2="70"/><line x1="-49" y1="-49" x2="49" y2="49"/><line x1="-49" y1="49" x2="49" y2="-49"/><circle r="10"/></g>
-      </g>
-      <g id="centLid" class="lid"><rect x="676" y="218" width="208" height="12" rx="3"/></g>
-      <text x="780" y="458" class="lbl c">Centrifuge · VFD3 · K5</text>
-      <text x="780" y="476" id="centTxt" class="mono s c">0 %</text>
-      <g id="lock" transform="translate(904,262)">
-        <rect x="-12" y="0" width="24" height="18" rx="3"/>
-        <path id="shackle" d="M-7 0 V-8 A7 7 0 0 1 7 -8 V0" fill="none"/>
-        <text y="34" class="tag c">SR3</text>
-      </g>
-      <g id="sPX4" class="sensor" transform="translate(892,206)"><circle r="6"/><text x="10" y="4">PX4 open</text></g>
-      <g id="sVIB" class="sensor" transform="translate(892,314)"><circle r="6"/><text x="10" y="4">Vib OK</text></g>
-      <g id="sZERO" class="sensor" transform="translate(892,340)"><circle r="6"/><text x="10" y="4">Speed &gt; 0</text></g>
-      <g id="solCent" transform="translate(690,182)">
-        <g id="solSV2A" class="sol"><rect width="46" height="18" rx="4"/><text x="23" y="13">SV2A</text></g>
-        <g id="solSV2B" class="sol" transform="translate(52,0)"><rect width="46" height="18" rx="4"/><text x="23" y="13">SV2B</text></g>
-        <g id="solS3" class="sol" transform="translate(104,0)"><rect width="74" height="18" rx="4"/><text x="37" y="13">S3 unlock</text></g>
-      </g>
-
-      <!-- stack light -->
-      <g transform="translate(952,24)">
-        <rect x="-16" y="0" width="32" height="96" rx="6" class="stackBody"/>
-        <circle id="lampRed" cy="18" r="11" class="lamp red"/>
-        <circle id="lampAmber" cy="48" r="11" class="lamp amber"/>
-        <circle id="lampGreen" cy="78" r="11" class="lamp green"/>
-        <rect x="-4" y="96" width="8" height="40" class="stackBody"/>
-        <g id="horn" transform="translate(0,152)"><path d="M-10 -8 L4 -14 L4 14 L-10 8 Z" class="hornBody"/><path id="hornWaves" d="M10 -10 Q18 0 10 10 M15 -16 Q27 0 15 16" class="waves"/></g>
-      </g>
-    </svg>
-  </section>
+  <section class="panel process hidden" id="procPanel" aria-label="Process view"></section>
 
   <section class="panel pvpanel" id="pvPanel">
     <div class="pvhead">
@@ -178,9 +76,9 @@
   <div class="tab on" id="tab-events"><table class="list" id="eventTable"><tbody></tbody></table></div>
   <div class="tab" id="tab-alarms"><table class="list" id="alarmTable"><tbody></tbody></table></div>
   <div class="tab" id="tab-trend"><canvas id="trend" height="260"></canvas><div class="legend" id="trendLegend"></div></div>
-  <div class="tab" id="tab-io"><p class="muted">Physical points as wired on the drawings. Tick <b>Force</b> to override a value, like forcing I/O in CCW.</p><table class="list" id="ioTable"><thead><tr><th>Point</th><th>Variable</th><th>Function</th><th>Value</th><th>Force</th></tr></thead><tbody></tbody></table></div>
-  <div class="tab" id="tab-setpoints"><p class="muted">CFG_ setpoints, written the way the PanelView would. Times in seconds. Placeholder values come from the Inputs program on first scan.</p><div id="spGrid" class="spgrid"></div></div>
-  <div class="tab" id="tab-vars"><input id="varSearch" placeholder="Search variables (regex), e.g. ^VAR_Req|Seq_Tank\." spellcheck="false"><table class="list" id="varTable"><tbody></tbody></table></div>
+  <div class="tab" id="tab-io"><p class="muted">Physical I/O points. Tick <b>Force</b> to override a value, like forcing I/O in CCW.</p><table class="list" id="ioTable"><thead><tr><th>Point</th><th>Variable</th><th>Function</th><th>Value</th><th>Force</th></tr></thead><tbody></tbody></table></div>
+  <div class="tab" id="tab-setpoints"><p class="muted">CFG_ setpoints, written the way the PanelView would. Times in seconds.</p><div id="spGrid" class="spgrid"></div></div>
+  <div class="tab" id="tab-vars"><input id="varSearch" placeholder="Search variables (regex), e.g. ^CFG_|^VAR_|Main\." spellcheck="false"><table class="list" id="varTable"><tbody></tbody></table></div>
   <div class="tab" id="tab-scenarios"><p class="muted">Each scenario runs headless on a fresh copy of the project (your live session is untouched). <button id="runAll">Run all</button></p><div id="scenarioList"></div></div>
   <div class="tab" id="tab-check"><div id="checkBox"></div></div>
 </section>
@@ -193,9 +91,8 @@
       <div class="seq" id="seqCards"></div>
       <div class="row wrap" id="cmdBtns"></div>
       <div class="row">
-        <button id="btnAck" class="ack" title="DI1 ACK pushbutton on the panel door">ACK</button>
-        <button id="btnEstop" class="estop" title="E-stop mushroom: press to trip SR1, press again to pull out">E-STOP</button>
-        <label class="toggle" title="A scripted operator: Auto mode, start, wait, ACK, next. Stops when an alarm needs a human."><input type="checkbox" id="autoOp"> Auto operator</label>
+        <span id="plantBtns" class="row"></span>
+        <label class="toggle" id="autoOpLabel" title="The plant model's scripted operator (runs the machine unattended; stops when an alarm needs a human)."><input type="checkbox" id="autoOp"> Auto operator</label>
       </div>
       <details id="manualBox">
         <summary>Manual controls <span class="muted">(act only in Manual; interlocks still apply)</span></summary>
@@ -203,7 +100,7 @@
       </details>
     </section>
 
-    <section class="panel faults">
+    <section class="panel faults" id="faultPanel">
       <h2>Inject faults</h2>
       <div id="faultList"></div>
     </section>

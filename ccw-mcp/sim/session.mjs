@@ -1,8 +1,8 @@
 // A simulation session = virtual PLC + plant model + event log + trends. Isomorphic.
 //
-//   const ses = createSession(bundle, plantModule);
+//   const ses = createSession(bundle, pickPlant(bundle));   // plant from sim/plants/index.mjs
 //   ses.advance(60_000);            // run one simulated minute (6000 scans at 10 ms)
-//   ses.events / ses.trend / ses.plc.get("VAR_Tank_Step")
+//   ses.events / ses.trend / ses.plc.get("VAR_Mode")
 
 import { createPlc } from "./runtime.mjs";
 
@@ -56,7 +56,7 @@ export function createSession(bundle, plantModule, opts = {}) {
   };
 
   // tags the plant / UI expect but the project doesn't have (e.g. renamed variables)
-  const expected = [...Object.keys(meta.steps), meta.modes.tag, ...meta.alarms.map((a) => a.tag), ...meta.io.map((x) => x.tag),
+  const expected = [...Object.keys(meta.steps), ...(meta.modes ? [meta.modes.tag] : []), ...meta.alarms.map((a) => a.tag), ...meta.io.map((x) => x.tag),
     ...meta.setpoints.map((x) => x.tag), ...meta.commands.map((x) => x.tag), ...meta.manual.map((x) => x.tag)];
   ses.missingTags = [...new Set(expected)].filter((t) => !plc.has(t));
 
@@ -69,7 +69,7 @@ export function createSession(bundle, plantModule, opts = {}) {
         prev.set(tag, v);
       }
     }
-    const m = plc.get(meta.modes.tag);
+    const m = meta.modes ? plc.get(meta.modes.tag) : undefined;
     if (m !== undefined && prev.get("__mode") !== m) {
       if (prev.has("__mode")) ses.log("mode", `Mode: ${meta.modes.names[m] ?? m}`);
       prev.set("__mode", m);
@@ -84,7 +84,7 @@ export function createSession(bundle, plantModule, opts = {}) {
   }
   function sample() {
     const row = { t: plc.now };
-    for (const tr of meta.trends) row[tr.tag] = tr.plant ? (plant.s[tr.plant] ?? plc.get(tr.tag)) : plc.get(tr.tag);
+    for (const tr of meta.trends) row[tr.tag] = tr.plant ? (plant.s?.[tr.plant] ?? plc.get(tr.tag)) : plc.get(tr.tag);
     for (const tr of meta.trends) row[tr.tag] = Number(row[tr.tag]) || 0;
     trend.push(row);
     if (trend.length > maxTrend) trend.splice(0, trend.length - maxTrend);
