@@ -1,7 +1,9 @@
 // Publishes a generated docs folder (docsite.mjs) to Railway with the Railway CLI (`npm i -g @railway/cli`).
 // The folder carries its own zero-dependency server.js + package.json, so Railway builds it as a Node app.
+// Opt-in only (ccw_generate_documentation {deploy:true}); the site always gets HTTP Basic auth.
 // The first deploy creates a Railway project + service (or uses the ones given); later deploys reuse them.
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
@@ -26,11 +28,18 @@ function run(args, { cwd, timeout = 600000 } = {}) {
 const tail = (s, n = 1500) => (s.length > n ? `…${s.slice(-n)}` : s);
 const findUrl = (s) => (s.match(/https?:\/\/[\w.-]+\.up\.railway\.app\b/) ?? s.match(/\b[\w-]+(?:\.[\w-]+)*\.up\.railway\.app\b/) ?? [])[0];
 
+/** Random password for the docs site's Basic auth (URL/shell-safe). */
+export const newDocsPassword = () => crypto.randomBytes(18).toString("base64url");
+
 /**
  * Deploys `outDir`. target = { project, service, environment, name } (all optional).
+ * auth = { user, password } (required): set as DOCS_USER / DOCS_PASSWORD service variables, so the bundled server.js
+ * demands Basic auth. Without DOCS_PASSWORD that server binds to 127.0.0.1 only, so a failed variable set leaves the
+ * site unreachable, never public.
  * Returns { url, created, target, log }.
  */
-export async function deployRailway(outDir, target = {}) {
+export async function deployRailway(outDir, target = {}, auth = {}) {
+  if (!auth.password || !auth.user) throw new Error("deployRailway needs auth {user, password} - the docs site is never deployed without a login.");
   const v = await run(["--version"]);
   if (v.code !== 0) throw new Error("Railway CLI not found. Install it with `npm i -g @railway/cli`, then run `railway login` once.");
   if (!process.env.RAILWAY_TOKEN && !process.env.RAILWAY_API_TOKEN) {
@@ -42,10 +51,19 @@ export async function deployRailway(outDir, target = {}) {
   // A folder linked earlier (railway link / up --new) is remembered by the CLI per directory.
   const linked = target.project || (await run(["status"], { cwd: outDir, timeout: 60000 })).code === 0;
   const created = !linked;
+  const setAuth = async (extra) => {
+    const r = await run(["variables", "--set", `DOCS_USER=${auth.user}`, "--set", `DOCS_PASSWORD=${auth.password}`, ...sel, ...extra], { cwd: outDir, timeout: 60000 });
+    // Never echo the command output: it may contain the password.
+    if (r.code !== 0) throw new Error(`Setting the docs login (DOCS_USER/DOCS_PASSWORD) on Railway failed - the site stays unreachable (server.js only listens on localhost without a password). Set both variables in the Railway dashboard, then redeploy.\n${tail(r.out.split(auth.password).join("***"))}`);
+  };
+  // Existing service: set the login before the upload so the new build starts with it.
+  if (!created) await setAuth(["--skip-deploys"]);
   // No path argument: `railway up .` fails with "prefix not found" once the folder is linked; cwd is the docs folder.
   const up = await run(["up", "--detach", "--yes", "--no-gitignore", "--message", `ccw-mcp docs ${new Date().toISOString().slice(0, 16)}`,
     ...(created ? ["--new", "--name", target.name ?? path.basename(outDir)] : [...proj, ...sel])], { cwd: outDir });
   if (up.code !== 0) throw new Error(`railway up failed:\n${tail(up.out)}`);
+  // New service: it exists only now; setting the variables redeploys it with the login (the first build is localhost-only).
+  if (created) await setAuth([]);
   // Remember the ids, so a moved/renamed docs folder still deploys to the same service instead of a new project.
   if (!target.project) {
     const st = (await run(["status"], { cwd: outDir, timeout: 60000 })).out;
@@ -70,5 +88,6 @@ export function loadDocsConfig(vaultDir) {
 export function saveDocsConfig(vaultDir, cfg) {
   const f = path.join(vaultDir, ".ccw-mcp", "docs.json");
   fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f, JSON.stringify(cfg, null, 2));
+  // Holds the docs-site password: keep it out of shared copies of the vault (the vault folder itself is git-ignored).
+  fs.writeFileSync(f, JSON.stringify(cfg, null, 2), { mode: 0o600 });
 }

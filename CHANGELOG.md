@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Security
+- `ccw_generate_documentation` no longer publishes by default: it builds the site locally unless called with
+  `deploy:true`. A deployed site always requires HTTP Basic auth - a password is generated on the first deploy,
+  set as Railway variables `DOCS_USER`/`DOCS_PASSWORD`, remembered in `<vault>/.ccw-mcp/docs.json` and returned as
+  `login` (`authUser`, `rotatePassword` to change it). The generated `server.js` fails closed: without
+  `DOCS_PASSWORD` it listens on 127.0.0.1 only, so a deploy that lost its password is unreachable rather than
+  public. Pages also send `x-robots-tag: noindex` and `cache-control: private` when protected. Sites deployed
+  with an earlier version are still public until you redeploy (or delete the Railway service).
 ### Added
 - Compile & verify loop. `ccw_build` compiles the Micro800 project with CCW's real compiler without anyone
   pressing Build: the bridge (`build`) starts CCW minimized on a throwaway controller-only copy (or attaches to a

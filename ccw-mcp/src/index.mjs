@@ -18,7 +18,7 @@ import { ingestFile, search, listSources, KB_EXTENSIONS } from "./kb.mjs";
 import { addEntry, listEntries, updateEntry, refreshIndex } from "./logbook.mjs";
 import { listSummaries, setSummaries } from "./summaries.mjs";
 import { buildSite } from "./docsite.mjs";
-import { deployRailway, loadDocsConfig, saveDocsConfig } from "./deploy.mjs";
+import { deployRailway, loadDocsConfig, saveDocsConfig, newDocsPassword } from "./deploy.mjs";
 import { summarizeHmi, unknownScreenTags, toApplySpec, checkWriteSpec } from "./hmi.mjs";
 
 const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
@@ -218,7 +218,7 @@ DOCUMENTATION
   ccw_export_vault                     project -> Obsidian vault of linked Markdown (POUs, tags, I/O, data types, HMI); keeps your notes on regenerate
   ccw_list_summaries                   vault pages missing (or with stale) 1-2 sentence AI summaries, with context to write them
   ccw_set_summaries                    save summaries into the vault (kept on regenerate, editable in Obsidian)
-  ccw_generate_documentation           vault -> static docs website (overview, summaries, full detail, search) -> deploy to Railway, returns URL
+  ccw_generate_documentation           vault -> static docs website (overview, summaries, full detail, search); local by default, deploy:true -> Railway behind Basic auth, returns URL + login
 KNOWLEDGE BASE (in the vault)
   ccw_kb_ingest          add PDF manuals / specs / sign-off sheets / notes (PDF text per page, original kept)
   ccw_kb_search          BM25 search across sources, logbook and project pages; returns [[Page#Section]] citations
@@ -592,12 +592,14 @@ tool("ccw_set_summaries", "Save AI summaries into vault pages (stored in each pa
   return { saved: res.filter((r) => !r.error).length, errors: res.filter((r) => r.error), results: res };
 });
 
-tool("ccw_generate_documentation", "Generate the project's documentation website and publish it: refreshes the vault (offline, fast), builds a static NestJS-style site from it (overview with project summary + findings, a page per program, FB, tag, I/O point, data type and HMI tag with its AI summary on top and full detail below, sidebar, search) and deploys it to Railway (Railway CLI, logged in), returning the public URL. Write summaries first with ccw_list_summaries / ccw_set_summaries; the result reports how many are missing or stale.", {
+tool("ccw_generate_documentation", "Generate the project's documentation website: refreshes the vault (offline, fast), builds a static NestJS-style site from it (overview with project summary + findings, a page per program, FB, tag, I/O point, data type and HMI tag with its AI summary on top and full detail below, sidebar, search). Builds locally only by default. With deploy:true (only when the user explicitly asked to publish) it deploys to Railway (Railway CLI, logged in) behind HTTP Basic auth and returns the URL + login - the site exposes the project's logic, I/O map, tag names and controller IP, so share the login only with people who may see it. Write summaries first with ccw_list_summaries / ccw_set_summaries; the result reports how many are missing or stale.", {
   ...solutionArg,
   dir: z.string().optional().describe("Vault folder (default <solution folder>/<SolutionName>_Vault)"),
   out: z.string().optional().describe("Site folder (default <solution folder>/<SolutionName>_Docs)"),
   refreshVault: z.boolean().optional().describe("Re-export the vault first (default true; HMI tags from the last includeHmi run)"),
-  deploy: z.boolean().optional().describe("Publish to Railway (default true); false = build locally only"),
+  deploy: z.boolean().optional().describe("Publish to Railway behind Basic auth (default false = build locally only). Only set true when the user explicitly asked to publish"),
+  authUser: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional().describe("Login user for the deployed site (default 'ccw'; remembered)"),
+  rotatePassword: z.boolean().optional().describe("Generate a new site password on this deploy (old one stops working)"),
   railwayProject: z.string().optional().describe("Railway project ID to deploy to (remembered). Default: the one created on the first deploy"),
   railwayService: z.string().optional().describe("Railway service name/ID (remembered)"),
   railwayEnvironment: z.string().optional().describe("Railway environment (remembered)"),
@@ -611,11 +613,14 @@ tool("ccw_generate_documentation", "Generate the project's documentation website
   const site = buildSite(dir, out, { name: c.sol.name });
   const result = { site: out, buildMs: Date.now() - t0, pages: site.pages, summaries: site.summaries, vault: vault && { created: vault.created, updated: vault.updated, stale: vault.stale.length } };
   if (site.summaries.missing || site.summaries.stale) result.todo = `${site.summaries.missing} items have no summary and ${site.summaries.stale} are stale - run ccw_list_summaries, write them with ccw_set_summaries, then generate again.`;
-  if (a.deploy === false) return { ...result, preview: `Open ${path.join(out, "index.html")} in a browser, or run \`node server.js\` in that folder.` };
+  if (a.deploy !== true) return { ...result, preview: `Open ${path.join(out, "index.html")} in a browser, or run \`node server.js\` in that folder (listens on 127.0.0.1 only). Not published: deploy:true publishes to Railway behind a login.` };
   const target = { project: a.railwayProject ?? cfg.project, service: a.railwayService ?? cfg.service, environment: a.railwayEnvironment ?? cfg.environment, name: `${c.sol.name}-docs` };
-  const dep = await deployRailway(out, target);
-  saveDocsConfig(dir, { ...cfg, out, ...Object.fromEntries(Object.entries(dep.target).filter(([k, v]) => v && k !== "name")), url: dep.url ?? cfg.url, lastDeploy: new Date().toISOString() });
-  return { ...result, url: dep.url ?? cfg.url ?? null, deploy: dep, note: "Railway builds in the background (~1 min) - the URL shows the new version once the build finishes." };
+  const auth = { user: a.authUser ?? cfg.authUser ?? "ccw", password: (!a.rotatePassword && cfg.authPassword) || newDocsPassword() };
+  // Save the login before deploying, so a deploy that fails halfway still has its password on record.
+  saveDocsConfig(dir, { ...cfg, out, authUser: auth.user, authPassword: auth.password });
+  const dep = await deployRailway(out, target, auth);
+  saveDocsConfig(dir, { ...cfg, out, authUser: auth.user, authPassword: auth.password, ...Object.fromEntries(Object.entries(dep.target).filter(([k, v]) => v && k !== "name")), url: dep.url ?? cfg.url, lastDeploy: new Date().toISOString() });
+  return { ...result, url: dep.url ?? cfg.url ?? null, login: { user: auth.user, password: auth.password, storedIn: path.join(dir, ".ccw-mcp", "docs.json") }, deploy: dep, note: "Railway builds in the background (~1 min) - the URL shows the new version once the build finishes. The site asks for the login above (HTTP Basic auth); it shows the project's logic, I/O map and controller IP, so share it only with people who may see that. rotatePassword:true issues a new password." };
 });
 
 // ---------- knowledge base ----------

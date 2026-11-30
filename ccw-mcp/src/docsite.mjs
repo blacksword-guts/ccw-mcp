@@ -403,21 +403,38 @@ document.addEventListener("click",function(ev){if(!ev.target.closest(".search"))
 `;
 
 const SERVER_JS = `// Static file server for the generated docs (no dependencies). Railway sets PORT.
+// Access control: with DOCS_PASSWORD set, every request needs HTTP Basic auth (user DOCS_USER, default "ccw") and the
+// server listens on all interfaces. Without it the server only listens on 127.0.0.1 (local preview), so a deploy that
+// lost its password is unreachable instead of public. DOCS_PUBLIC=1 deliberately serves without a password.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 const root = path.dirname(fileURLToPath(import.meta.url));
 const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
+const password = process.env.DOCS_PASSWORD || "";
+const user = process.env.DOCS_USER || "ccw";
+const isPublic = process.env.DOCS_PUBLIC === "1";
+const host = password || isPublic ? "0.0.0.0" : "127.0.0.1";
+const digest = (s) => crypto.createHash("sha256").update(String(s)).digest();
+const expected = digest(user + ":" + password);
+function authorized(req) {
+  if (!password) return true;
+  const m = /^Basic\\s+(\\S+)$/i.exec(req.headers.authorization || "");
+  return !!m && crypto.timingSafeEqual(digest(Buffer.from(m[1], "base64").toString("utf8")), expected);
+}
 http.createServer((req, res) => {
-  let p = decodeURIComponent(new URL(req.url, "http://x").pathname);
+  if (!authorized(req)) { res.writeHead(401, { "www-authenticate": 'Basic realm="docs", charset="UTF-8"', "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" }); return res.end("Authentication required"); }
+  let p;
+  try { p = decodeURIComponent(new URL(req.url, "http://x").pathname); } catch { res.writeHead(400); return res.end(); }
   if (p.endsWith("/")) p += "index.html";
   let f = path.join(root, path.normalize(p));
   if (!f.startsWith(root) || /[\\\\/]\\.|server\\.js$|package\\.json$/.test(path.relative(root, f))) f = null;
   if (f && !fs.existsSync(f) && fs.existsSync(f + ".html")) f += ".html";
   if (!f || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404, { "content-type": types[".html"] }); return fs.createReadStream(path.join(root, "404.html")).pipe(res); }
   const ext = path.extname(f);
-  res.writeHead(200, { "content-type": types[ext] ?? "application/octet-stream", "cache-control": ext === ".html" ? "no-cache" : "public, max-age=300", "x-content-type-options": "nosniff" });
+  res.writeHead(200, { "content-type": types[ext] ?? "application/octet-stream", "cache-control": password ? "private, no-cache" : ext === ".html" ? "no-cache" : "public, max-age=300", "x-content-type-options": "nosniff", "x-robots-tag": "noindex, nofollow", "referrer-policy": "no-referrer" });
   fs.createReadStream(f).pipe(res);
-}).listen(process.env.PORT || 8080, () => console.log("docs on :" + (process.env.PORT || 8080)));
+}).listen(process.env.PORT || 8080, host, () => console.log("docs on " + host + ":" + (process.env.PORT || 8080) + (password ? " (basic auth)" : isPublic ? " (PUBLIC, no auth)" : " (local only)")));
 `;

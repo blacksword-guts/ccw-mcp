@@ -73,7 +73,7 @@ More in [Safety](#safety) and [SECURITY.md](SECURITY.md).
 | **Edit the project** | create/delete variables (one or many per call), data types, defines; create/replace/delete POUs from Structured Text or ladder text; export POUs to XML; change controller settings (IP, serial, startup…) | .NET bridge over CCW's own Automation Interface | ~1–2 s per call once warm (the bridge boots in the background when the server starts); automatic backup first |
 | **HMI** | list every PanelView tag and the PLC address it reads, screens and their objects; create tags, alarms and screens with objects | Automation Interface, on a throwaway copy | reads instant while unchanged (cached), writes ~2 s |
 | **Virtual staging** | run the program on a virtual Micro850 against a plant model, in the browser or headless; share a one-file HTML snapshot | own ST/ladder interpreter + plant models | real time to 200× |
-| **Documentation** | generate an [Obsidian](https://obsidian.md) vault: every POU, tag, I/O point and HMI tag as a linked page, with your own notes kept across regenerations; AI summaries; static docs website + Railway deploy | builds Markdown from the readers above | ~1 s (~25 s with HMI) |
+| **Documentation** | generate an [Obsidian](https://obsidian.md) vault: every POU, tag, I/O point and HMI tag as a linked page, with your own notes kept across regenerations; AI summaries; static docs website (local, or Railway behind a login) | builds Markdown from the readers above | ~1 s (~25 s with HMI) |
 | **Knowledge base** | ingest PDF manuals, specs, sign-off sheets and notes into the vault; ask questions and get answers cited to the exact page (`[[Manual#Page 212]]`) | PDF text extraction (pdf.js) + local BM25 search; documents that mention project tags link to them | ~0.5 s for a 65-page PDF |
 | **Logbook** | record diagnoses, changes, commissioning steps and maintenance as notes linked to the tags/POUs involved; every edit made through the server is logged automatically | Markdown notes in `Log/`, back-linked from every related page | instant |
 | **Live controller** | discover devices, controller identity, list/read global tags (with sampling), write a tag (explicit confirmation required) | built-in EtherNet/IP + CIP client | milliseconds |
@@ -193,7 +193,7 @@ Run `ccw_help` for the live list.
 | `ccw_log_list` / `ccw_log_update` | filter entries (related item, kind, status, date); close an entry or append a follow-up |
 | `ccw_list_summaries` | vault pages missing a 1-2 sentence AI summary (or whose logic changed since), with compact context to write it from |
 | `ccw_set_summaries` | save summaries into the vault pages (notes area, so they survive regeneration and can be edited in Obsidian) |
-| `ccw_generate_documentation` | refresh the vault, build a static docs website from it (overview + findings, a page per program, FB, tag, I/O point, data type and HMI tag with its summary on top and full detail below, sidebar, search, readable ladder/ST) and deploy it to Railway; returns the public URL. `deploy:false` builds locally only |
+| `ccw_generate_documentation` | refresh the vault, build a static docs website from it (overview + findings, a page per program, FB, tag, I/O point, data type and HMI tag with its summary on top and full detail below, sidebar, search, readable ladder/ST) ; builds locally by default, `deploy:true` publishes it to Railway behind HTTP Basic auth and returns the URL + login |
 
 Vault layout:
 ```

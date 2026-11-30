@@ -13,7 +13,7 @@ Confirmed 2026-11-02.
 - **Success:** one command updates the boss's link with the current project. Generation is near-instant; only the Railway push takes real time.
 - **Constraint:** Node.js, no new npm dependencies. Plain HTML/CSS + a small inline search script. Needs the Railway CLI logged in and a Railway service set up once.
 - **Out of scope:**
-  - login / access control (the link is public);
+  - user accounts / roles (a deploy has one shared HTTP Basic auth login; local build is the default);
   - a running server, and therefore HTMX;
   - calling the Claude API from the tool;
   - in-browser editing;
