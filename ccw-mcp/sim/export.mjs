@@ -7,13 +7,32 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadBundle } from "./project.mjs";
+import { resolveSolution, parseSolution } from "../src/solution.mjs";
+import { readCachedModel, chaFileOf, IMAGE_DIR } from "../hmi-editor/cache.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 
 // Modules in dependency order (ids are paths relative to the package root).
 const MODULES = ["src/ladder.mjs", "sim/st.mjs", "sim/runtime.mjs", "sim/session.mjs", "sim/plants/sanitizer_centrifuge.mjs",
-  "sim/plants/index.mjs", "sim/scenarios.mjs", "sim/ui/app.js"];
+  "sim/plants/index.mjs", "sim/scenarios.mjs", "src/hmi.mjs", "hmi-editor/model.mjs", "hmi-editor/render.mjs", "sim/hmi.mjs", "sim/ui/app.js"];
+
+/** PanelView screens for the snapshot: the cached HMI model + the built-in images it uses, as data URLs. */
+function hmiSnapshot(solution) {
+  const sln = resolveSolution(solution), sol = parseSolution(sln);
+  const model = readCachedModel(sln);
+  const images = {};
+  if (model) {
+    const names = new Set();
+    for (const sc of model.screens) for (const o of sc.objects) for (const p of [o.props, ...(o.states ?? [])]) if (p["Image Name"]) names.add(p["Image Name"]);
+    const mime = { ".bmp": "image/bmp", ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif" };
+    for (const n of names) {
+      const file = path.join(IMAGE_DIR, path.basename(n));
+      if (fs.existsSync(file)) images[n] = `data:${mime[path.extname(file).toLowerCase()] ?? "application/octet-stream"};base64,${fs.readFileSync(file).toString("base64")}`;
+    }
+  }
+  return { hasHmi: !!chaFileOf(sol), model, stale: false, images };
+}
 
 function resolveId(from, spec) {
   if (spec.startsWith("/")) return spec.slice(1);
@@ -51,6 +70,8 @@ export function exportSnapshot(solution, outFile) {
     '__req("sim/ui/app.js");',
   ].join("\n").replace(/<\/script/gi, "<\\/script");
   const data = JSON.stringify(bundle).replace(/</g, "\\u003c");
+  const hmi = hmiSnapshot(solution);
+  const hmiData = JSON.stringify(hmi).replace(/</g, "\\u003c");
 
   const out = `<title>${bundle.name.replace(/_/g, " ")} Virtual Staging</title>
 <style>
@@ -58,12 +79,13 @@ ${css}
 </style>
 ${body}
 <script type="application/json" id="bundle-data">${data}</script>
+<script type="application/json" id="hmi-data">${hmiData}</script>
 <script type="module">
 ${code}
 </script>
 `;
   fs.writeFileSync(outFile, out);
-  return { outFile, bytes: Buffer.byteLength(out), pous: bundle.pous.length };
+  return { outFile, bytes: Buffer.byteLength(out), pous: bundle.pous.length, screens: hmi.model ? hmi.model.screens.filter((x) => x.kind === "screen").length : 0 };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -71,5 +93,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (!solution) { console.error("usage: node sim/export.mjs <solution> [out.html]"); process.exit(2); }
   const name = path.basename(String(solution)).replace(/\.ccwsln$/i, "");
   const r = exportSnapshot(solution, out || path.resolve(`${name}_Staging.html`));
-  console.log(`wrote ${r.outFile} (${(r.bytes / 1024).toFixed(0)} KB, ${r.pous} POUs)`);
+  console.log(`wrote ${r.outFile} (${(r.bytes / 1024).toFixed(0)} KB, ${r.pous} POUs, ${r.screens ? `${r.screens} PanelView screens` : "no PanelView screens - read them once in the staging UI or the HMI editor"})`);
 }

@@ -6,6 +6,7 @@
 //   platform: { type, width, height },
 //   controllers: ["PLC-1"],
 //   tags:    [{ name, kind: "external"|"memory", props: {raw CCW props} }],          ($Sys tags are left out)
+//   alarms:  [{raw CCW alarm props: Trigger, Message, Value, Ack, ...}],
 //   screens: [{ id, name, origName, kind: "screen"|"diagnostics"|"alarm banner", editable, props: {raw},
 //               objects: [{ id, type, exact, props: {raw}, states: [{raw}] }] }],
 // }
@@ -77,13 +78,14 @@ const isScreenNode = (p) => !!p.Name && ("Screen Number" in p || "Focus Cursor C
 const screenKind = (p) => ("Screen Number" in p ? "screen" : "Display Error Alert" in p ? "diagnostics" : "Use Alarm Colors" in p ? "alarm banner" : "system");
 
 export function dumpToModel(data) {
-  const model = { platform: null, controllers: [], tags: [], screens: [] };
+  const model = { platform: null, controllers: [], tags: [], alarms: [], screens: [] };
   const walk = (n) => {
     if (!n || typeof n !== "object") return;
     const p = n.props || {};
     if (p.PlatformType) model.platform = { type: p.PlatformType, ...screenSize(p.PlatformType) };
     if (p.Device_Name) model.controllers.push(p.Device_Name);
     if (p["Tag Name"] && !p["Tag Name"].startsWith("$")) model.tags.push({ name: p["Tag Name"], kind: "Address" in p || "Controller" in p ? "external" : "memory", props: { ...p } });
+    if (p.Trigger !== undefined && p.Message !== undefined) model.alarms.push({ ...p }); // PanelView alarm (used by the simulator)
     if (isScreenNode(p)) {
       const kind = screenKind(p);
       model.screens.push({

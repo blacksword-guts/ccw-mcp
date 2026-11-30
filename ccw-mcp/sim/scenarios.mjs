@@ -309,4 +309,209 @@ export const SCENARIOS = [
       ] };
     },
   },
+  {
+    id: "low-air-during-wash",
+    title: "Air pressure lost while washing: alarm, pump stops, abort, ACK after air returns -> Idle",
+    async run(ses) {
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.press("VAR_HMI_Tank_Start");
+      const washing = until(ses, () => g(ses, "VAR_Tank_Step") === 30, 15 * MIN, inv, 100);
+      ses.advance(10 * S);
+      const pumpBefore = ses.plc.G._IO_P3_DO_01;
+      ses.plant.faults.lowAir = true;
+      ses.advance(S);
+      const alarm = g(ses, "VAR_Alm_LowAir"), aborted = g(ses, "VAR_Tank_Step") === 999, pumpOff = !ses.plc.G._IO_P3_DO_01;
+      ackOnce(ses);
+      const stillLatched = g(ses, "VAR_Alm_LowAir");
+      ses.plant.faults.lowAir = false; ses.advance(S);
+      ackOnce(ses); ses.advance(S);
+      return { checks: [
+        chk(washing && pumpBefore, "washing with the recirc pump running"),
+        chk(alarm && aborted, "low air alarm latched and tank sequence aborted"),
+        chk(pumpOff, "K4 recirc run enable dropped"),
+        chk(stillLatched, "ACK while the air is still low does not clear the alarm"),
+        chk(!g(ses, "VAR_Alm_LowAir") && g(ses, "VAR_Tank_Step") === 0 && g(ses, "VAR_Sys_OK"), `alarm cleared, tank back to Idle after air returns + ACK (step ${g(ses, "VAR_Tank_Step")})`),
+        ...inv.results(),
+      ] };
+    },
+  },
+  {
+    id: "recirc-vfd-fault",
+    title: "VFD2 recirc drive faults mid-wash: alarm + horn, K4 drops, abort, ACK silences horn",
+    async run(ses) {
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.press("VAR_HMI_Tank_Start");
+      until(ses, () => g(ses, "VAR_Tank_Step") === 30, 15 * MIN, inv, 100);
+      ses.advance(20 * S);
+      ses.plant.faults.vfd2Fault = true;
+      ses.advance(S);
+      const alarm = g(ses, "VAR_Alm_VFD2_Fault"), horn = ses.plant.s.stack.horn, red = ses.plant.s.stack.red;
+      const aborted = g(ses, "VAR_Tank_Step") === 999, k4 = ses.plc.G._IO_P3_DO_01, ao = Number(ses.plc.G._IO_X2_AO_01) || 0;
+      ackOnce(ses);
+      return { checks: [
+        chk(alarm, "VFD2 fault alarm latched"),
+        chk(horn && red, "horn sounds and red stack light on"),
+        chk(aborted, "tank sequence aborted"),
+        chk(!k4 && ao === 0, `K4 off and AO1 speed reference 0 (${ao})`),
+        chk(!ses.plant.s.stack.horn && g(ses, "VAR_Alm_VFD2_Fault"), "ACK silences the horn; alarm stays while the drive is still faulted"),
+        ...inv.results(),
+      ] };
+    },
+  },
+  {
+    id: "blower-vfd-fault",
+    title: "VFD1 blower drive faults while drying: alarm, K3 drops, abort, tank lid stays closed",
+    async run(ses) {
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.press("VAR_HMI_Tank_Start");
+      const drying = until(ses, () => g(ses, "VAR_Tank_Step") === 50, 40 * MIN, inv, 200);
+      ses.advance(30 * S);
+      const blowerBefore = ses.plant.s.blower;
+      ses.plant.faults.vfd1Fault = true;
+      ses.advance(S);
+      const k3 = ses.plc.G._IO_P3_DO_00;
+      ses.advance(30 * S);
+      return { checks: [
+        chk(drying && blowerBefore > 50, `drying with the blower at ${blowerBefore.toFixed(0)} %`),
+        chk(g(ses, "VAR_Alm_VFD1_Fault"), "VFD1 fault alarm latched"),
+        chk(!k3, "K3 blower run enable dropped"),
+        chk(g(ses, "VAR_Tank_Step") === 999, "tank sequence aborted"),
+        chk(ses.plant.s.tankLid < 0.01, "tank lid stayed closed (no automatic open after an abort)"),
+        ...inv.results(),
+      ] };
+    },
+  },
+  {
+    id: "cent-vfd-fault",
+    title: "VFD3 centrifuge drive faults at speed: K5 drops, drum coasts, lid stays locked until standstill",
+    async run(ses) {
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.press("VAR_HMI_Cent_Start");
+      until(ses, () => g(ses, "VAR_Cent_Step") === 40, 5 * MIN, inv);
+      ses.advance(10 * S);
+      const speed = ses.plant.s.cent;
+      ses.plant.faults.vfd3Fault = true;
+      ses.advance(100);
+      const k5Off = !ses.plc.G._IO_P3_DO_02, alarm = g(ses, "VAR_Alm_VFD3_Fault");
+      let unlockedWhileTurning = false;
+      until(ses, () => ses.plant.s.cent < 0.5, 10 * MIN, { check() { inv.check(); if (ses.plant.s.cent > 0.5 && !ses.plant.s.locked) unlockedWhileTurning = true; } });
+      return { checks: [
+        chk(speed > 90, `spinning at ${speed.toFixed(0)} % before the fault`),
+        chk(alarm && k5Off, "VFD3 fault alarm and K5 run enable dropped"),
+        chk(g(ses, "VAR_Cent_Step") === 999, "centrifuge sequence aborted"),
+        chk(!unlockedWhileTurning, `lid stayed locked during the coast-down (standstill at ${fmtTime(ses.plc.now)})`),
+        chk(!g(ses, "VAR_Alm_SpinNotLocked"), "no spinning-not-locked alarm"),
+        ...inv.results(),
+      ] };
+    },
+  },
+  {
+    id: "cent-lock-no-engage",
+    title: "SR3 lock won't engage: lock timeout, centrifuge never gets a run enable",
+    async run(ses) {
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.plant.faults.lockNoEngage = true;
+      ses.press("VAR_HMI_Cent_Start");
+      let k5Ever = false;
+      until(ses, () => g(ses, "VAR_Alm_CentLock_Timeout") || g(ses, "VAR_Cent_Step") >= 30, 2 * MIN, { check() { inv.check(); if (ses.plc.G._IO_P3_DO_02) k5Ever = true; } });
+      ses.advance(5 * S);
+      return { checks: [
+        chk(g(ses, "VAR_Alm_CentLock_Timeout"), `lock timeout alarm (setpoint ${fmtTime(g(ses, "CFG_Cent_Lock_Timeout"))})`),
+        chk(g(ses, "VAR_Cent_Step") === 999, `centrifuge sequence aborted (step ${g(ses, "VAR_Cent_Step")})`),
+        chk(!k5Ever && ses.plant.s.cent === 0, "K5 never energized, drum never turned"),
+        ...inv.results(),
+      ] };
+    },
+  },
+  {
+    id: "cent-lock-no-release",
+    title: "SR3 lock won't release after a spin: unlock timeout, lid stays closed and locked",
+    async run(ses) {
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.plant.faults.lockNoRelease = true;
+      ses.press("VAR_HMI_Cent_Start");
+      let sv2a = false;
+      const watch = { check() { inv.check(); if (ses.plc.G._IO_EM_DO_02) sv2a = true; } };
+      const reached = until(ses, () => g(ses, "VAR_Cent_Step") === 70, 10 * MIN, watch);
+      until(ses, () => g(ses, "VAR_Alm_CentLock_Timeout"), MIN, watch);
+      until(ses, () => false, 5 * S, watch);
+      return { checks: [
+        chk(reached, "spin finished, sequence reached Unlock at standstill"),
+        chk(g(ses, "VAR_Alm_CentLock_Timeout"), "unlock timeout alarm"),
+        chk(g(ses, "VAR_Cent_Step") === 999, "centrifuge sequence aborted"),
+        chk(ses.plant.s.locked && ses.plant.s.centLid < 0.01, "lid still closed and locked"),
+        chk(!sv2a, "SV2A open solenoid never driven against the lock"),
+        ...inv.results(),
+      ] };
+    },
+  },
+  {
+    id: "cent-lid-stuck",
+    title: "Centrifuge lid stuck open: travel timeout, close solenoid drops, no spin",
+    async run(ses) {
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.plant.faults.centLidStuck = true;
+      ses.press("VAR_HMI_Cent_Start");
+      until(ses, () => g(ses, "VAR_Alm_CentLid_Timeout"), MIN, inv);
+      const t = ses.plc.now;
+      ses.advance(S);
+      return { checks: [
+        chk(g(ses, "VAR_Alm_CentLid_Timeout"), `centrifuge lid timeout alarm at ${fmtTime(t)} (setpoint ${fmtTime(g(ses, "CFG_Lid_Travel_Timeout"))})`),
+        chk(g(ses, "VAR_Cent_Step") === 999, "centrifuge sequence aborted"),
+        chk(!ses.plc.G._IO_EM_DO_03 && !ses.plc.G._IO_P3_DO_02, "SV2B close solenoid and K5 off"),
+        chk(ses.plant.s.cent === 0, "drum never turned"),
+        ...inv.results(),
+      ] };
+    },
+  },
+  {
+    id: "slow-fill",
+    title: "Low water pressure: fill timeout raises slow-fill alarm, valves close, abort",
+    async run(ses) {
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.plant.faults.slowFill = true;
+      ses.press("VAR_HMI_Tank_Start");
+      until(ses, () => g(ses, "VAR_Alm_SlowFill") || g(ses, "VAR_Tank_Step") >= 30, 30 * MIN, inv, 200);
+      ses.advance(S);
+      const lvl = ses.plant.s.levelPct;
+      ses.advance(10 * S);
+      return { checks: [
+        chk(g(ses, "VAR_Alm_SlowFill"), `slow fill alarm at ${fmtTime(ses.plc.now)} (fill timeout ${fmtTime(g(ses, "CFG_Tank_Fill_Timeout"))}, level ${lvl.toFixed(1)} %)`),
+        chk(lvl < g(ses, "CFG_Tank_Fill_Level_Pct"), "fill level not reached"),
+        chk(g(ses, "VAR_Tank_Step") === 999, "tank sequence aborted"),
+        chk(!ses.plc.G._IO_EM_DO_06 && !ses.plc.G._IO_EM_DO_07 && Math.abs(ses.plant.s.levelPct - lvl) < 0.1, "fill valves closed, no more water in"),
+        ...inv.results(),
+      ] };
+    },
+  },
+  {
+    id: "lt1-wire-break",
+    title: "LT1 wire break while filling: analog fault alarm, fill stops, no false high-level alarm",
+    async run(ses) {
+      const inv = invariants(ses);
+      startAuto(ses);
+      ses.press("VAR_HMI_Tank_Start");
+      until(ses, () => ses.plant.s.levelPct > 30, 10 * MIN, inv);
+      ses.plant.faults.lt1Fail = true;
+      ses.advance(2 * S);
+      const lvl = ses.plant.s.levelPct;
+      ses.advance(20 * S);
+      return { checks: [
+        chk(g(ses, "AI_Tank_Level_Fault"), "LT1 fault detected (signal below 4 mA)"),
+        chk(g(ses, "VAR_Alm_AI_Fault"), "analog fault alarm latched"),
+        chk(g(ses, "VAR_Tank_Step") === 999, "tank sequence aborted"),
+        chk(!ses.plc.G._IO_EM_DO_06 && !ses.plc.G._IO_EM_DO_07 && Math.abs(ses.plant.s.levelPct - lvl) < 0.1, `fill valves closed, level held at ${lvl.toFixed(1)} %`),
+        chk(!g(ses, "VAR_Alm_HighLevel"), "no false high-level alarm from the broken signal"),
+        ...inv.results(),
+      ] };
+    },
+  },
 ];

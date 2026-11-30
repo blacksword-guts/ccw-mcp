@@ -2,6 +2,9 @@
 import { createSession, fmtTime } from "/sim/session.mjs";
 import { pickPlant } from "/sim/plants/index.mjs";
 import { SCENARIOS } from "/sim/scenarios.mjs";
+import { createPanel, checkPanel } from "/sim/hmi.mjs";
+import { renderObject } from "/hmi-editor/render.mjs";
+import { colorToCss } from "/hmi-editor/model.mjs";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, attrs = {}, ...kids) => {
@@ -20,7 +23,7 @@ let bundle, plantModule, meta, ses, stamp = 0;
 const STATIC = document.getElementById("bundle-data");
 let speed = 1, lastTs = null, tab = "events";
 const angles = { pump: 0, blower: 0, drum: 0 };
-let lastSlow = 0, shownEvents = -1;
+let lastSlow = 0, lastPanel = 0, shownEvents = -1;
 
 // ------------------------------------------------------------------ load
 async function load(first) {
@@ -39,8 +42,174 @@ async function load(first) {
   document.title = `Virtual staging · ${bundle.name}`;
   $("projSub").textContent = (STATIC ? `Snapshot exported ${bundle.exportedAt ?? bundle.loadedAt} · ` : "") + `${bundle.pous.filter((p) => p.type === "program").length} programs, ${bundle.pous.filter((p) => p.type !== "program").length} FBs, ${bundle.globals.length} globals · plant model: ${meta.title} · ${bundle.solutionPath}`;
   buildStatic();
+  if (first) await loadHmi().catch((e) => pvNote(`Could not read the PanelView screens: ${e.message}`, "err"));
+  else buildPanel();
   if (!first) ses.log("info", "Project reloaded from disk");
 }
+
+// ------------------------------------------------------------------ PanelView (real screens)
+// The project's own PanelView screens (read from CCW by the screen editor / "Read from CCW"), drawn with the
+// editor's renderer and wired to the virtual PLC through the HMI tag database by sim/hmi.mjs.
+const HMI_STATIC = document.getElementById("hmi-data");
+let hmi = null, pv = null, pvShownId = null, pvDown = null, pvScale = 1;
+const pvEls = new Map(), pvHtml = new Map();
+const TOUCH = /PushButton|^(GotoScreen|NextScreen|PrevScreen|NumericEntry|StringEntry|NumericIncrDecr|Ack|AckAll|ClearAllAlarms|Clear|Close|OK)$/;
+const touchable = (o) => TOUCH.test(o.type) && !/^(false|0)$/i.test(String(o.props["Enable Touch"] ?? "True"));
+let pvImages = {}; // snapshot: built-in images inlined as data URLs
+const pvImg = (name) => (STATIC ? pvImages[name] ?? "" : `/api/image?name=${encodeURIComponent(name)}`);
+
+function pvNote(text, kind = "") {
+  const n = $("pvNote");
+  n.innerHTML = text; n.className = `pvnote ${kind}`; cls(n, "hidden", !text);
+}
+async function loadHmi() {
+  if (STATIC) {
+    const d = HMI_STATIC ? JSON.parse(HMI_STATIC.textContent) : { hasHmi: false, model: null };
+    pvImages = d.images ?? {};
+    hmi = d;
+  } else hmi = await (await fetch("/api/hmi")).json();
+  if (hmi.error) throw new Error(hmi.error);
+  buildPanel();
+}
+function buildPanel() {
+  pvEls.clear(); pvHtml.clear(); pvShownId = null; pvDown = null;
+  $("pvScreen").replaceChildren(); $("pvBanner").replaceChildren();
+  cls($("pvLoad"), "hidden", !!STATIC);
+  const m = hmi?.model;
+  if (!m) {
+    pv = null;
+    cls($("pvBody"), "hidden", true); cls($("pvScreenSel"), "hidden", true);
+    pvNote(hmi && !hmi.hasHmi ? "This solution has no PanelView project." : STATIC ? "This snapshot was exported without PanelView screens."
+      : "The screens have not been read from CCW yet. Close the solution in CCW, then press <b>Read from CCW</b> (about 15-30 s the first time).");
+    return;
+  }
+  pv = createPanel(m, ses.plc, { fallbackAlarms: meta.alarms, clock: () => fmtTime(ses.plc.now) });
+  cls($("pvBody"), "hidden", !$("pvShow").checked); cls($("pvScreenSel"), "hidden", false);
+  $("pvScreenSel").replaceChildren(...pv.userScreens.map((s) => el("option", { value: s.name }, `${s.props["Screen Number"]} · ${s.name}`)));
+  $("pvSub").textContent = `${m.platform.type} ${m.platform.width}×${m.platform.height} · ${pv.userScreens.length} screens · read from CCW ${new Date(m.loadedAt).toLocaleString()}`;
+  const notes = [];
+  if (hmi.stale) notes.push("The HMI file changed after these screens were read - press <b>Read from CCW</b> to get the current version.");
+  if (!(m.alarms ?? []).length) notes.push("No PanelView alarm list in this copy (read before alarms were captured) - the banner uses the PLC alarm tags instead.");
+  pvNote(notes.join(" "), notes.length ? "warn" : "");
+  const issues = checkPanel(m, ses.plc, bundle.pous.map((p) => p.source).join("\n"));
+  cls($("pvIssuesBox"), "hidden", !issues.length);
+  const errs = issues.filter((i) => i.level === "error").length;
+  $("pvIssuesSum").textContent = `Panel check: ${errs} error(s), ${issues.length - errs} warning(s) - bindings, PLC addresses, button targets, state values`;
+  $("pvIssues").tBodies[0].innerHTML = issues.map((i) => `<tr class="${i.level}"><td class="lvl">${i.level}</td><td>${esc(i.where)}</td><td>${esc(i.msg)}</td></tr>`).join("");
+  renderPanel();
+}
+function pvCtx() {
+  return { imgUrl: pvImg, stateIndex: (o) => pv.stateIndex(o), value: (t) => pv.read(t), alarms: pv.alarmRows() };
+}
+function pvFit() {
+  const m = hmi.model, wrap = $("pvWrap");
+  const avail = Math.max(200, $("pvPanel").clientWidth - 48);
+  pvScale = Math.min(1, avail / m.platform.width);
+  wrap.style.width = `${m.platform.width * pvScale}px`; wrap.style.height = `${m.platform.height * pvScale}px`;
+  for (const id of ["pvScreen", "pvBanner"]) $(id).style.transform = `scale(${pvScale})`;
+}
+function syncObjects(layer, objects, ctx, prefix) {
+  for (const o of objects) {
+    const key = prefix + o.id;
+    let node = pvEls.get(key);
+    if (!node) {
+      const p = o.props;
+      node = el("div", { class: `obj${touchable(o) ? " touch" : ""}`, "data-id": o.id, title: `${p.Name ?? ""} (${o.type})` });
+      node.style.cssText = `left:${Number(p.Left) || 0}px;top:${Number(p.Top) || 0}px;width:${Math.max(1, Number(p.Width) || 0)}px;height:${Math.max(1, Number(p.Height) || 0)}px`;
+      layer.append(node); pvEls.set(key, node);
+    }
+    const vis = pv.visible(o);
+    node.style.display = vis ? "" : "none";
+    if (!vis) continue;
+    const html = renderObject(o, ctx);
+    if (pvHtml.get(key) !== html) { node.innerHTML = html; pvHtml.set(key, html); }
+    cls(node, "down", pvDown === o);
+  }
+}
+function renderPanel() {
+  if (!pv || !$("pvShow").checked) return;
+  const s = pv.screen, scr = $("pvScreen"), m = hmi.model;
+  if (!s) return;
+  if (pvShownId !== s.id) {
+    pvShownId = s.id;
+    for (const k of [...pvEls.keys()]) if (!k.startsWith("b:")) { pvEls.get(k).remove(); pvEls.delete(k); pvHtml.delete(k); }
+    scr.style.width = `${m.platform.width}px`; scr.style.height = `${m.platform.height}px`;
+    scr.style.background = colorToCss(s.props["Background Color"] ?? 16316664);
+    $("pvScreenSel").value = s.name;
+    pvFit();
+  }
+  const ctx = pvCtx();
+  syncObjects(scr, s.objects, ctx, "s:");
+  // alarm banner: PanelView pops it up over the screen when a displayed alarm triggers
+  const b = pv.banner, bl = $("pvBanner");
+  cls(bl, "hidden", !(b && pv.bannerOpen));
+  if (b && pv.bannerOpen) {
+    const p = b.props;
+    bl.style.cssText = `left:${(Number(p.Left) || 0) * pvScale}px;top:${(Number(p.Top) || 0) * pvScale}px;width:${Number(p.Width) || 400}px;height:${Number(p.Height) || 200}px;transform:scale(${pvScale});background:${bannerColor(p)}`;
+    syncObjects(bl, b.objects, ctx, "b:");
+  }
+}
+function bannerColor(p) {
+  const a = pv.activeAlarms()[0];
+  if (/^(true|1)$/i.test(String(p["Use Alarm Colors"] ?? "")) && a) return a.back !== undefined && a.back !== "" ? colorToCss(a.back) : a.kind === "warning" ? "#f0b400" : "#d20000";
+  return colorToCss(p["Background Color"] ?? 16316664);
+}
+function pvObjFromEvent(e) {
+  const node = e.target.closest?.(".obj");
+  if (!node || !pv) return null;
+  const inBanner = !!node.closest("#pvBanner");
+  const list = inBanner ? pv.banner?.objects ?? [] : pv.screen?.objects ?? [];
+  return list.find((o) => o.id === node.dataset.id) ?? null;
+}
+function pvPress(e) {
+  const o = pvObjFromEvent(e);
+  if (!o || !touchable(o)) return;
+  e.preventDefault();
+  pvDown = o;
+  const r = pv.press(o);
+  const name = o.props.Name ?? o.type;
+  if (!/Goto|Next|Prev|Entry/.test(o.type)) ses.log("info", `PanelView ${pv.screen?.name}: ${name} pressed${o.props["Write Tag"] ? ` (${o.props["Write Tag"]})` : ""}`);
+  if (r.entry) openKeypad(o, r.entry);
+  if (pv.lastError) { ses.log("warning", `PanelView: ${pv.lastError}`); pv.lastError = null; }
+  renderPanel();
+}
+function pvRelease() {
+  if (!pvDown) return;
+  pv.release(pvDown); pvDown = null; renderPanel();
+}
+function openKeypad(o, entry) {
+  pvDown = null;
+  const d = $("pvKeypad");
+  $("kpTitle").textContent = `${o.props.Name ?? o.type} → ${entry.tag}`;
+  $("kpInput").value = entry.current ?? "";
+  $("kpRange").textContent = entry.numeric ? `Range ${Number.isFinite(entry.min) ? entry.min : "−∞"} … ${Number.isFinite(entry.max) ? entry.max : "∞"}` : "Text";
+  $("kpErr").textContent = "";
+  d.onclose = null;
+  $("kpOk").onclick = (ev) => {
+    const err = pv.enter(o, $("kpInput").value);
+    if (err) { ev.preventDefault(); $("kpErr").textContent = err; return; }
+    ses.log("info", `PanelView ${pv.screen?.name}: ${o.props.Name ?? o.type} entered ${$("kpInput").value} → ${entry.tag}`);
+  };
+  d.showModal(); $("kpInput").select();
+}
+$("pvWrap").addEventListener("pointerdown", pvPress);
+window.addEventListener("pointerup", pvRelease);
+window.addEventListener("pointercancel", pvRelease);
+window.addEventListener("resize", () => { if (pv) { pvFit(); renderPanel(); } });
+$("pvScreenSel").addEventListener("change", (e) => { pv?.gotoName(e.target.value); renderPanel(); });
+$("pvShow").addEventListener("change", (e) => { cls($("pvBody"), "hidden", !e.target.checked || !pv); if (e.target.checked && pv) { pvShownId = null; renderPanel(); } });
+$("pvLoad").addEventListener("click", async () => {
+  const b = $("pvLoad");
+  b.disabled = true; b.textContent = "Reading from CCW…";
+  pvNote("Reading the PanelView project through CCW's API (instant if unchanged, else about 15-30 s). The solution must be closed in CCW.");
+  try {
+    const r = await (await fetch("/api/hmi/load", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).json();
+    if (r.error) throw new Error(r.error);
+    hmi = r; buildPanel(); ses.log("info", "PanelView screens read from CCW");
+  } catch (e) {
+    pvNote(`Read from CCW failed: ${esc(e.message)}${/open/i.test(e.message) ? " - close the solution in CCW (File → Close Solution) and try again." : ""}`, "err");
+  } finally { b.disabled = false; b.textContent = "Read from CCW"; }
+});
 
 // ------------------------------------------------------------------ static UI
 function buildStatic() {
@@ -134,9 +303,9 @@ function buildCheck() {
 for (const b of document.querySelectorAll(".speed button[data-speed]")) b.addEventListener("click", () => setSpeed(Number(b.dataset.speed)));
 function setSpeed(v) { speed = v; for (const b of document.querySelectorAll(".speed button[data-speed]")) cls(b, "on", Number(b.dataset.speed) === v); }
 setSpeed(1);
-$("btnStep").addEventListener("click", () => { setSpeed(0); ses.advance(ses.scanMs); });
-$("btnCold").addEventListener("click", () => { ses.reset("cold"); syncInputs(); });
-$("btnPower").addEventListener("click", () => { ses.reset("power"); syncInputs(); });
+$("btnStep").addEventListener("click", () => { setSpeed(0); ses.advance(ses.scanMs); pv?.tick(); });
+$("btnCold").addEventListener("click", () => { ses.reset("cold"); pv?.reset(); syncInputs(); });
+$("btnPower").addEventListener("click", () => { ses.reset("power"); pv?.reset(); syncInputs(); });
 $("btnReload").addEventListener("click", () => load(false).catch(showError));
 if (STATIC) $("btnReload").classList.add("hidden");
 $("btnAck").addEventListener("click", () => { ses.plant.pressAck(400); ses.log("info", "ACK pushbutton"); });
@@ -190,7 +359,9 @@ function frame(ts) {
     angles.drum = (angles.drum + Math.min(s.cent * 9 * realS * Math.min(speed, 3), 50)) % 360;
   }
   if (ses) {
+    pv?.tick();
     renderProcess();
+    if (ts - lastPanel > 120) { lastPanel = ts; renderPanel(); }
     if (ts - lastSlow > 200) { lastSlow = ts; renderSlow(); }
   }
   requestAnimationFrame(frame);

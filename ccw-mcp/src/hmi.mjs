@@ -183,11 +183,23 @@ export function checkWriteSpec(spec, { width = 800, height = 600, knownTags = []
   const issues = [];
   const tags = new Set([...knownTags, ...spec.externalTags.map((t) => t.props["Tag Name"]), ...spec.memoryTags.map((t) => t.props["Tag Name"])].filter(Boolean).map((t) => t.toLowerCase()));
   const unknown = (v) => typeof v === "string" && v && !v.startsWith("$") && !tags.has(v.toLowerCase());
+  // CCW validation 4002: object names must be unique across the whole application, not just per screen.
+  // (Only the screens in this write are checked; names on untouched screens can still clash.)
+  const named = new Map();
   for (const s of spec.screens) for (const o of s.objects) {
     const p = o.props, where = `${s.props.Name}/${p.Name ?? o.type}`;
     if (p.Left < 0 || p.Top < 0 || p.Left + (p.Width ?? 0) > width || p.Top + (p.Height ?? 0) > height) issues.push(`${where}: outside the ${width}x${height} screen`);
     const bags = [p, ...(o.states ?? []).map((st) => st.props ?? {})];
     for (const bag of bags) for (const [k, v] of Object.entries(bag)) if (/tag$/i.test(k) && unknown(v)) issues.push(`${where}: ${k} '${v}' is not an HMI tag (add it under tags)`);
+    if (p.Name) {
+      const key = String(p.Name).toLowerCase();
+      if (named.has(key)) issues.push(`${where}: object name '${p.Name}' is also used on screen ${named.get(key)} - PanelView names must be unique across the application (CCW validation 4002)`);
+      else named.set(key, s.props.Name);
+    }
+    // CCW validation 4053: multistate state values must be unique (the trailing error state has none).
+    const vals = (o.states ?? []).map((st) => st.props?.Value).filter((v) => v !== undefined && v !== null).map(String);
+    const dup = vals.find((v, i) => vals.indexOf(v) !== i);
+    if (dup !== undefined) issues.push(`${where}: state value ${dup} is used twice (CCW validation 4053)`);
   }
   for (const a of spec.alarms ?? []) if (unknown(a.props.Trigger)) issues.push(`alarm '${a.props.Message}': trigger '${a.props.Trigger}' is not an HMI tag`);
   return issues;

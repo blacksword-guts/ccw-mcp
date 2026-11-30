@@ -165,3 +165,38 @@ tr.forced td { background: #fff4d6; }
 .waves.on { opacity: 1; animation: blink .4s steps(2) infinite; }
 @keyframes blink { 50% { opacity: .2; } }
 .warnTxt { fill: var(--alarm) !important; font-weight: 700; }
+
+/* ---- PanelView (real screens, drawn by hmi-editor/render.mjs) ---- */
+.pvhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.pvhead h2 { margin: 0; margin-right: auto; }
+.pvnote { font-size: 13px; padding: 6px 10px; border-radius: 6px; background: #eef1f5; margin-bottom: 8px; }
+.pvnote.warn { background: #fff4d6; }
+.pvnote.err { background: #fde2e2; color: var(--alarm); }
+.pvwrap { position: relative; margin: 0 auto; background: #222; border: 10px solid #2b2f36; border-radius: 10px; box-sizing: content-box; overflow: hidden; }
+.pvscreen, .pvbanner { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; user-select: none; }
+.pvbanner { box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+.pvscreen .obj, .pvbanner .obj { position: absolute; overflow: hidden; }
+.pvscreen .fill, .pvbanner .fill { position: absolute; inset: 0; display: flex; overflow: hidden; white-space: pre-wrap; word-break: break-word; }
+.pvscreen img, .pvbanner img { width: 100%; height: 100%; image-rendering: pixelated; pointer-events: none; }
+.pvscreen svg, .pvbanner svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.pvscreen .ph, .pvbanner .ph { position: absolute; inset: 0; border: 1px dashed #8a93a5; color: #444; font: 11px system-ui; padding: 3px; background: rgba(138,147,165,.15); }
+.pvscreen .obj.touch, .pvbanner .obj.touch { cursor: pointer; }
+.pvscreen .obj.down, .pvbanner .obj.down { outline: 3px solid #00f800; outline-offset: -3px; filter: brightness(.9); }
+.blink { animation: pvblink 1s steps(1) infinite; }
+@keyframes pvblink { 50% { opacity: .25; } }
+.alarmlist { flex-direction: column; overflow: auto !important; font: 13px Arial, sans-serif; }
+.alarmlist table { width: 100%; border-collapse: collapse; }
+.alarmlist th { background: #3b4048; color: #fff; text-align: left; padding: 3px 6px; position: sticky; top: 0; }
+.alarmlist td { padding: 3px 6px; border-bottom: 1px solid #ccc; color: #111; }
+.alarmlist tr.alm td { background: #d20000; color: #fff; }
+.alarmlist tr.warn td { background: #f0b400; }
+.alarmlist tr.acked td { filter: saturate(.5); }
+.alarmlist td.none { color: #777; }
+#pvKeypad { border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 260px; }
+#pvKeypad input { width: 100%; font: 600 22px var(--mono); padding: 6px 8px; margin: 8px 0 4px; }
+#pvKeypad .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+#pvKeypad .err { color: var(--alarm); min-height: 1.2em; font-size: 13px; }
+.kptitle { font-weight: 650; }
+#pvIssues td.lvl { width: 70px; font-weight: 700; font-size: 11px; text-transform: uppercase; }
+#pvIssues tr.error td.lvl { color: var(--alarm); }
+#pvIssues tr.warning td.lvl { color: var(--warn); }
