@@ -98,9 +98,12 @@ export function createPlc(bundle, opts = {}) {
     for (const v of p.vars) params.set(v.name.toUpperCase(), { dir: v.dir, type: v.type, name: v.name, initialValue: v.initialValue, dimensions: v.dimensions });
     userFbs.set(p.name.toUpperCase(), { pou: p, params, run: null, compiling: false });
   }
+  // opts.libFb(T) -> { params: Map } from CCW's library tables (lint): wins over our simulated LIBRARY.
   const fbInterface = (T) => {
     if (!T) return null;
     T = T.toUpperCase();
+    const lib = opts.libFb?.(T);
+    if (lib) return lib;
     if (LIBRARY[T]) return { params: LIBRARY[T].map };
     const u = userFbs.get(T);
     return u ? { params: u.params } : null;
@@ -157,6 +160,8 @@ export function createPlc(bundle, opts = {}) {
     return {
       lookup, fbInterface, callFb, G, diag,
       arrayInfo: arrayInfoFor((K) => localDecl.get(K) || gdecl.get(K)),
+      strict: !!opts.strict, libSig: opts.libSig, // CCW-exact type checks (src/lint.mjs)
+      structFields: opts.structFields, // (TYPE) -> Map(MEMBER -> type) for user structures (lint)
     };
   }
 

@@ -356,7 +356,7 @@ function compileStmt(st, ctx) {
     case "assign": {
       const tgt = compileLvalue(st.target, ctx);
       const val = compileExpr(st.value, ctx);
-      checkAssign(tgt.type, val.type, ctx, st.line, nameOf(st.target));
+      checkAssign(tgt.type, val.type, ctx, st.line, nameOf(st.target), st.value);
       const set = tgt.set, ty = tgt.type, get = val.f;
       return (s) => { set(s, coerce(ty, get(s))); return 0; };
     }
@@ -414,7 +414,47 @@ function compileStmt(st, ctx) {
 
 const nameOf = (n) => (n.t === "var" ? n.name : n.t === "member" ? `${nameOf(n.obj)}.${n.field}` : n.t === "index" ? `${nameOf(n.obj)}[]` : "?");
 
-function checkAssign(dst, src, ctx, line, what) {
+// ---------------------------------------------------------------- strict typing (ctx.strict, used by src/lint.mjs)
+// CCW's ST compiler wants EXACT types (calibrated against CCW 22 builds, 2026-11-30): INT := DINT, DINT := INT,
+// INT + DINT, INT > DINT, REAL := INT, REAL := 1, REAL * 2, REAL > 1 and a library call with an INT where the
+// signature says DINT are all build errors. Untyped integer literals adapt to any integer type they fit.
+// The simulator itself stays lenient (ctx.strict unset) so imperfect programs still run.
+
+/** Numeric value of a literal node (or -literal), else undefined. */
+function litValue(node) {
+  if (!node) return undefined;
+  if (node.t === "lit" && typeof node.v === "number") return node.v;
+  if (node.t === "un" && node.op === "-" && node.a.t === "lit" && typeof node.a.v === "number") return -node.a.v;
+  return undefined;
+}
+
+/** Why `src` (expression `node`) can't go where CCW expects `dst`, or null when it can. */
+export function strictMismatch(dst, src, node) {
+  if (!dst || !src || dst === "?" || src === "?") return null;
+  const D = dst.toUpperCase(), S = src.toUpperCase();
+  if (D === S) return null;
+  if (S === "ANY_INT") {
+    if (typeClass(D) === "INT") {
+      const v = litValue(node);
+      const r = INT_RANGE[D];
+      if (r && v !== undefined && (v < r[0] || v > r[1])) return `literal ${v} does not fit in ${D} (${r[0]}..${r[1]})`;
+      return null;
+    }
+    if (typeClass(D) === "REAL") return `integer literal where ${D} is needed (write it as a REAL literal, e.g. ${litValue(node) ?? 1}.0)`;
+  }
+  if (D === "ANY_INT" && typeClass(S) === "INT") return null;
+  if (typeClass(D) === "REAL" && typeClass(S) === "INT") return `${S} value where ${D} is needed (use ANY_TO_${D})`;
+  if (typeClass(D) === "INT" && typeClass(S) === "REAL") return `${S} value where ${D} is needed (use ANY_TO_${D})`;
+  if (typeClass(D) === "INT" && typeClass(S) === "INT") return `${S} value where ${D} is needed - CCW does not convert integer types implicitly (use ANY_TO_${D})`;
+  return `${S} value where ${D} is needed`;
+}
+
+function checkAssign(dst, src, ctx, line, what, node) {
+  if (ctx.strict) {
+    const why = strictMismatch(dst, src, node);
+    if (why) ctx.diag("error", `${what}: ${why}`, line);
+    return;
+  }
   const d = typeClass(dst), s = typeClass(src);
   if (d === "?" || s === "?" || d === s) return;
   if (d === "REAL" && s === "INT") { ctx.diag("warning", `${what}: integer value assigned to ${dst} (CCW may want a REAL literal like 1.0 or ANY_TO_REAL)`, line); return; }
@@ -457,6 +497,15 @@ function compileLvalue(node, ctx) {
   if (node.t === "member") {
     const obj = compileObj(node.obj, ctx);
     const F = node.field.toUpperCase();
+    // bit access on an integer: Mask.0 (BOOL). CCW accepts it in ST and as LD contact/coil operands.
+    if (typeClass(obj.type) === "INT" && /^\d+$/.test(F)) {
+      const bit = Number(F), base = compileLvalue(node.obj, ctx);
+      return {
+        type: "BOOL",
+        get: (s) => ((Number(base.get(s)) >>> bit) & 1) === 1,
+        set: (s, v) => { const x = Number(base.get(s)) || 0; base.set(s, coerce(base.type, v ? x | (1 << bit) : x & ~(1 << bit))); },
+      };
+    }
     const ft = fieldType(obj.type, F, ctx, node);
     const og = obj.get;
     return { type: ft, get: (s) => og(s)[F], set: (s, v) => { og(s)[F] = v; } };
@@ -497,6 +546,13 @@ function compileObj(node, ctx) {
 }
 
 function fieldType(objType, F, ctx, node) {
+  // user structures (ctx.structFields from CCW's data types; the linter passes them)
+  const sf = ctx.structFields?.(String(objType).toUpperCase());
+  if (sf) {
+    const t = sf.get(F);
+    if (!t) ctx.diag("error", `${objType} has no member ${node.field}`, node.line);
+    return t ?? "?";
+  }
   const itf = ctx.fbInterface(String(objType).toUpperCase());
   if (!itf) { ctx.diag("error", `${nameOf(node.obj)} is not a function block instance`, node.line); return "?"; }
   const p = itf.params.get(F);
@@ -534,6 +590,7 @@ function compileBin(e, ctx) {
   const a = A.f, b = B.f;
   const ca = typeClass(A.type), cb = typeClass(B.type);
   const both = (c) => ca === c && cb === c;
+  if (ctx.strict) strictOperands(A, B, e, ctx);
   switch (e.op) {
     case "AND": return both("INT") ? { type: A.type, f: (s) => a(s) & b(s) } : (boolCheck(ca, cb, e, ctx), { type: "BOOL", f: (s) => !!a(s) && !!b(s) });
     case "OR": return both("INT") ? { type: A.type, f: (s) => a(s) | b(s) } : (boolCheck(ca, cb, e, ctx), { type: "BOOL", f: (s) => !!a(s) || !!b(s) });
@@ -549,11 +606,11 @@ function compileBin(e, ctx) {
   let type = ca === "REAL" || cb === "REAL" ? (ca === "REAL" ? A.type : B.type)
     : ca === "TIME" || cb === "TIME" ? "TIME"
     : ca === "INT" && A.type !== "ANY_INT" ? A.type : B.type;
-  if ((ca === "REAL" && cb === "INT") || (ca === "INT" && cb === "REAL")) {
+  if (!ctx.strict && ((ca === "REAL" && cb === "INT") || (ca === "INT" && cb === "REAL"))) {
     const lit = (e.a.t === "lit" && ca === "INT") || (e.b.t === "lit" && cb === "INT");
     ctx.diag(lit ? "warning" : "error", `mixing REAL and integer in '${e.op}' (use a REAL literal or ANY_TO_REAL)`, e.line);
   }
-  if (ca === "BOOL" || cb === "BOOL") ctx.diag("error", `arithmetic '${e.op}' on BOOL`, e.line);
+  if (!ctx.strict && (ca === "BOOL" || cb === "BOOL")) ctx.diag("error", `arithmetic '${e.op}' on BOOL`, e.line);
   const intDiv = typeClass(type) === "INT" || (typeClass(type) === "TIME" && ca !== "REAL" && cb !== "REAL");
   switch (e.op) {
     case "+": return { type, f: (s) => a(s) + b(s) };
@@ -566,10 +623,31 @@ function compileBin(e, ctx) {
   throw new StError(`unsupported operator ${e.op}`, e.line);
 }
 
+/** ctx.strict: both operands of a binary operator must have the same type (literals adapt to integers). */
+function strictOperands(A, B, e, ctx) {
+  const ta = A.type, tb = B.type;
+  if (!ta || !tb || ta === "?" || tb === "?") return;
+  const ca = typeClass(ta), cb = typeClass(tb);
+  const logic = ["AND", "OR", "XOR"].includes(e.op), cmp = ["=", "<>", "<", ">", "<=", ">="].includes(e.op);
+  if (logic) {
+    if (ca === "BOOL" && cb === "BOOL") return;
+    if (ca !== "INT" || cb !== "INT") { ctx.diag("error", `'${e.op}' needs two BOOL (or two same-type integer) operands, found ${ta} and ${tb}`, e.line); return; }
+  } else if (!cmp && (ca === "BOOL" || cb === "BOOL")) {
+    ctx.diag("error", `arithmetic '${e.op}' on BOOL`, e.line); return;
+  }
+  // TIME scaled by an integer literal (T#1s * 2) is accepted
+  if (!cmp && !logic && ["*", "/"].includes(e.op) && ((ca === "TIME" && tb === "ANY_INT") || (cb === "TIME" && ta === "ANY_INT"))) return;
+  // the literal side adapts to the typed side; check it against that type
+  const why = ta === "ANY_INT" ? strictMismatch(tb, ta, e.a) : strictMismatch(ta, tb, e.b);
+  if (why) ctx.diag("error", `'${e.op}': ${ta} and ${tb} operands - ${why}`, e.line);
+}
+
 function boolCheck(ca, cb, e, ctx) {
+  if (ctx.strict) return;
   if ((ca !== "BOOL" && ca !== "?") || (cb !== "BOOL" && cb !== "?")) ctx.diag("error", `'${e.op}' needs BOOL operands (found ${ca}, ${cb})`, e.line);
 }
 function cmpCheck(ca, cb, e, ctx) {
+  if (ctx.strict) return;
   if (ca === "?" || cb === "?" || ca === cb) return;
   if ((ca === "REAL" && cb === "INT") || (ca === "INT" && cb === "REAL")) {
     const lit = e.a.t === "lit" || e.b.t === "lit";
@@ -582,6 +660,16 @@ function cmpCheck(ca, cb, e, ctx) {
 function compileFcall(e, ctx) {
   const U = e.name.toUpperCase();
   const fn = FUNCTIONS[U];
+  // ctx.strict + ctx.libSig: type-check against CCW's own library signature (PrjLibrary.accdb), not our guesses.
+  if (ctx.strict && ctx.libSig && !U.startsWith("ANY_TO_")) {
+    const sig = ctx.libSig(U);
+    if (sig && sig.kind === "function") return strictFcall(e, sig, fn, ctx);
+    if (!sig && !ctx.fbInterface(U)) {
+      ctx.diag("error", `${e.name} is not a function in CCW's library${fn ? " (the simulator knows it, CCW does not)" : ""}`, e.line);
+      e.args.forEach((a) => compileExpr(a.value, ctx));
+      return { type: "?", f: () => 0 };
+    }
+  }
   if (!fn) {
     if (ctx.fbInterface(U)) ctx.diag("error", `${e.name} is a function block: declare an instance and call the instance`, e.line);
     else ctx.diag("error", `unknown function ${e.name}`, e.line);
@@ -598,6 +686,30 @@ function compileFcall(e, ctx) {
   if (fs.length === 2) { const a0 = fs[0], a1 = fs[1]; return { type, f: (s) => f(a0(s), a1(s)) }; }
   if (fs.length === 3) { const a0 = fs[0], a1 = fs[1], a2 = fs[2]; return { type, f: (s) => f(a0(s), a1(s), a2(s)) }; }
   return { type, f: (s) => f(...fs.map((g) => g(s))) };
+}
+
+/** sig = { kind: "function", params: [{name, type}] (inputs, in order), ret } */
+function strictFcall(e, sig, fn, ctx) {
+  const args = e.args.map((a) => ({ a, c: compileExpr(a.value, ctx) }));
+  const byName = new Map(sig.params.map((p, i) => [p.name.toUpperCase(), i]));
+  if (args.length !== sig.params.length && !sig.variadic) {
+    ctx.diag("error", `${e.name} takes ${sig.params.length} argument${sig.params.length === 1 ? "" : "s"} (${sig.params.map((p) => `${p.name}: ${p.type}`).join(", ")}), got ${args.length}`, e.line);
+  }
+  const bad = [];
+  args.forEach(({ a, c }, i) => {
+    const k = a.name ? byName.get(a.name.toUpperCase()) : i;
+    const p = sig.params[k ?? -1] ?? (sig.variadic ? sig.params[sig.params.length - 1] : null);
+    if (!p) { if (a.name) ctx.diag("error", `${e.name} has no parameter ${a.name}`, e.line); return; }
+    const why = strictMismatch(p.type, c.type, a.value);
+    if (why) bad.push(`${p.name} ${why}`);
+  });
+  if (bad.length) {
+    const want = sig.params.map((p) => `${p.name}: ${p.type}`).join(", ");
+    ctx.diag("error", `${e.name}(${want}) -> ${sig.ret}: ${bad.join("; ")} (CCW: "invalid parameter of function")`, e.line);
+  }
+  const fs = args.map(({ c }) => c.f);
+  const f = fn?.f;
+  return { type: sig.ret ?? "?", f: f ? (s) => f(...fs.map((g) => g(s))) : () => 0 };
 }
 
 function compileCall(st, ctx) {
@@ -623,7 +735,7 @@ function compileCall(st, ctx) {
     } else {
       if (p.dir !== "in") ctx.diag("error", `${fbType}.${a.name} is not an input`, st.line);
       const c = compileExpr(a.value, ctx);
-      checkAssign(p.type, c.type, ctx, st.line, `${st.name}.${pname}`);
+      checkAssign(p.type, c.type, ctx, st.line, `${st.name}.${pname}`, a.value);
       ins.push({ P: pname, f: c.f, ty: p.type });
     }
   }

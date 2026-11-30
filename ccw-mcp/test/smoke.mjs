@@ -28,6 +28,15 @@ async function call(name, a = {}, show = 400) {
   return text;
 }
 
+/** A call that must be refused (e.g. the pre-flight linter stopping a bad write). */
+async function callExpectingError(name, a, pattern) {
+  const r = await client.callTool({ name, arguments: a }, undefined, { timeout: 10 * 60 * 1000 });
+  const text = r.content?.[0]?.text ?? "";
+  const good = r.isError && pattern.test(text);
+  console.log(`${good ? "ok  " : "FAIL"} ${name} refused as expected: ${text.slice(0, 200).replace(/\n/g, "\n      ")}`);
+  if (!good) failures++;
+}
+
 const tools = await client.listTools();
 console.log(`${tools.tools.length} tools: ${tools.tools.map((t) => t.name).join(", ")}`);
 await call("ccw_help", {}, 120);
@@ -45,6 +54,7 @@ await call("ccw_block_info", { name: "BayControlModule" }, 300);
 await call("ccw_logical_values", { filter: "Bay1" }, 300);
 await call("ccw_datalog_config", {}, 300);
 await call("ccw_ccw_status");
+await call("ccw_lint", {}, 400);
 await call("ccw_list_backups", {}, 200);
 await call("ccw_plc_discover", { timeoutMs: 1500 }, 300);
 const vaultDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccw-smoke-vault-"));
@@ -70,6 +80,10 @@ if (bridgeSln) {
   await call("ccw_create_variables", { ...s, backup: false, variables: [{ name: "MCP_Smoke_Bulk1", type: "BOOL" }, { name: "MCP_Smoke_Bulk2", type: "REAL", modifier: "Retain" }] });
   await call("ccw_write_pou", { ...s, name: "MCP_Smoke_ST", body: "Count := Count + 1;\nIF Count > 10 THEN Count := 0; END_IF;", variables: [{ name: "Count", type: "INT" }], replace: true, backup: false });
   await call("ccw_read_pou", { ...s, pou: "MCP_Smoke_ST" });
+  // pre-flight: CCW rejects INT := DINT, so nothing may be written (and the bridge is never called)
+  await callExpectingError("ccw_write_pou", { ...s, name: "MCP_Smoke_Bad", body: "A := B;", variables: [{ name: "A", type: "INT" }, { name: "B", type: "DINT" }], backup: false }, /Pre-flight found 1 error/);
+  // compile with CCW's real compiler (starts CCW minimized on a copy of the copy, ~25 s)
+  await call("ccw_build", s, 600);
   await call("ccw_write_pou", { ...s, name: "MCP_Smoke_LD", language: "LD", replace: true, backup: false, variables: [{ name: "Run", type: "BOOL" }, { name: "Motor", type: "BOOL" }],
     body: "(*Seal-in*)\r\n\r\nSOR  [0,1] (**) (**)  XIC  [1,0] (*Run*) (**)  OTE  [2,0] (*Motor*) (**)\r\nEOR [3,0]\r\n" });
   await call("ccw_read_pou", { ...s, pou: "MCP_Smoke_LD" });

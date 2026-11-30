@@ -4,11 +4,13 @@ $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csc = "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 $ai = Join-Path $CcwDir "AutomationInterface"
+$wpf = "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\WPF"  # UI Automation: ccw_build reads CCW's Output window
 $refs = @(
   "$ai\RA.CCW.AutomationInterface.dll",
   "$ai\RA.CCW.AutomationInterface.Types.dll",
   "$ai\RA.CCW.AutomationInterface.Micro800.Types.dll",
   "$ai\RA.CCW.AutomationInterface.GraphicTerminal.Types.dll",
+  "$wpf\UIAutomationClient.dll", "$wpf\UIAutomationTypes.dll", "$wpf\WindowsBase.dll",
   "System.Web.Extensions.dll", "Microsoft.CSharp.dll", "System.Core.dll", "System.Drawing.dll", "System.Xml.Linq.dll", "System.Xml.dll"
 ) | ForEach-Object { "/r:$_" }
 & $csc /nologo /platform:x86 /optimize+ /out:"$here\CcwBridge.exe" @refs "$here\CcwBridge.cs"
