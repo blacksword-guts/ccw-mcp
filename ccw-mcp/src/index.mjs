@@ -9,7 +9,9 @@ import { z } from "zod";
 import { resolveSolution, parseSolution, controllerProject, resourceDir, findPouFile, readText, xmlTag } from "./solution.mjs";
 import { openDb } from "./projectdb.mjs";
 import { parseStf, rungToText, references } from "./ladder.mjs";
-import { runBridge, runHmiWrite, hmiDump, prewarmBridge, bridgeStatus, backupSolution, listBackups, ccwProcesses, DATA_DIR } from "./bridge.mjs";
+import { runBridge, runHmiWrite, hmiDump, prewarmBridge, bridgeStatus, backupSolution, listBackups, ccwProcesses, ccwBuild, DATA_DIR } from "./bridge.mjs";
+import { lintProject, lintPouWrite, lintCreateVariables, lintCreateDataType, libraryFromDb, parseBuildOutput, formatIssue } from "./lint.mjs";
+import { loadBundle } from "../sim/project.mjs";
 import { withSession, discover } from "./cip.mjs";
 import { buildVault, writeVault, linkIndex } from "./vault.mjs";
 import { ingestFile, search, listSources, KB_EXTENSIONS } from "./kb.mjs";
@@ -94,6 +96,31 @@ async function writeOp(args, reason, fn) {
   }
   return { result, backup, logged, note: "Saved to disk. If the solution is open in CCW, reopen it to see the change; then Build in CCW." };
 }
+
+// ---------- pre-flight linter (src/lint.mjs) ----------
+const preflightArgs = {
+  preflight: z.boolean().optional().describe("Run the offline pre-flight linter first (default true). Errors stop the write before the bridge is called"),
+  force: z.boolean().optional().describe("Write even when the pre-flight linter reports errors"),
+};
+
+/** Project + CCW library signatures, as the linter needs them (offline, < 1 s). */
+function lintEnv(c) {
+  return { bundle: loadBundle(c.sol.path), library: libraryFromDb(c.db), dataTypes: c.db.dataTypes };
+}
+
+/** Runs a pre-flight check; throws (nothing written) on errors unless force. Returns the report to attach, or null. */
+function preflight(a, check) {
+  if (a.preflight === false) return null;
+  const r = check();
+  if (r.errors && !a.force) {
+    const lines = r.issues.filter((i) => i.level === "error").slice(0, 40).map((i) => "- " + formatIssue(i));
+    const head = `Pre-flight found ${r.errors} error(s) that CCW's build would reject - nothing was written (fix them, or pass force:true to write anyway):`;
+    throw new Error([head, ...lines].join("\n"));
+  }
+  return r.issues.length ? r : null;
+}
+
+const withPreflight = (pre, out) => (pre ? { ...out, preflight: pre } : out);
 
 /** Default vault folder; refuses locations inside the CCW project itself. */
 function vaultDirOf(c, dir) {
@@ -183,6 +210,10 @@ PROJECT EDITS (via CCW Automation Interface bridge; ~1-2 s each once warm, first
   ccw_hmi_info                         PanelView 800 app: comms, HMI tags -> PLC addresses, screens + objects + tag bindings
   ccw_hmi_write {tags,screens,dryRun}  create HMI tags + screens with objects (buttons, displays, bar graphs, images ...) - backup first, Build in CCW after
   ccw_backup / ccw_list_backups
+  (variable / data type / POU writes run the offline pre-flight linter first: errors stop the write; force=true overrides, preflight=false skips)
+COMPILE & VERIFY
+  ccw_lint {pou,includeHmi}            offline pre-flight: CCW's name rules, exact ST typing vs CCW's library signatures, init values, UDT use, PanelView layout/names/tags - every error at once, < 1 s
+  ccw_build {attach,keepOpen}          compile with CCW's real compiler (drives CCW minimized on a throwaway copy, ~25 s) -> structured errors with source lines
 DOCUMENTATION
   ccw_export_vault                     project -> Obsidian vault of linked Markdown (POUs, tags, I/O, data types, HMI); keeps your notes on regenerate
   ccw_list_summaries                   vault pages missing (or with stale) 1-2 sentence AI summaries, with context to write them
@@ -205,7 +236,7 @@ LIVE CONTROLLER (EtherNet/IP CIP, global variables only)
   ccw_plc_list_tags      global variables visible over CIP
   ccw_plc_read           read one or more tags (optionally sample repeatedly)
   ccw_plc_write          write a tag (requires confirm=true - this changes a running machine)
-NOT POSSIBLE HEADLESSLY: build/compile, download/upload, go online, forcing. Do those in CCW (ccw_open_in_ccw).`;
+NOT POSSIBLE HEADLESSLY: download/upload, go online, forcing, building the PanelView project. Do those in CCW (ccw_open_in_ccw). (ccw_build compiles the controller by driving the CCW GUI.)`;
 
 tool("ccw_help", "List every ccw-mcp tool, what it does, and the limitations of this server.", {}, () => HELP);
 
@@ -366,7 +397,13 @@ tool("ccw_create_variable", "Create a global variable (omit pou) or a local vari
   dimensions: z.array(z.tuple([z.number().int(), z.number().int()])).optional().describe("Array bounds, e.g. [[1,10]]"),
   stringSize: z.number().int().optional(),
   backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
-}, (a) => writeOp(a, `create-var-${a.name}`, () => runBridge("create-variable", resolveSolution(a.solution), a)));
+  ...preflightArgs,
+}, async (a) => {
+  const c = ctx(a.solution);
+  const pre = preflight(a, () => lintCreateVariables(lintEnv(c), [a], a.pou));
+  const { preflight: _p, force: _f, ...args } = a;
+  return withPreflight(pre, await writeOp(a, `create-var-${a.name}`, () => runBridge("create-variable", resolveSolution(a.solution), args)));
+});
 
 tool("ccw_create_variables", "Create many global (omit pou) or POU-local variables in one bridge call (one open/save instead of one per variable). Items take the same fields as ccw_create_variable; per-item failures are reported, the rest are still created.", {
   ...solutionArg,
@@ -380,7 +417,11 @@ tool("ccw_create_variables", "Create many global (omit pou) or POU-local variabl
     stringSize: z.number().int().optional(),
   })).min(1),
   backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
-}, (a) => writeOp(a, `create-vars-${a.variables.length}`, () => runBridge("create-variables", resolveSolution(a.solution), { pou: a.pou, variables: a.variables })));
+  ...preflightArgs,
+}, async (a) => {
+  const pre = preflight(a, () => lintCreateVariables(lintEnv(ctx(a.solution)), a.variables, a.pou));
+  return withPreflight(pre, await writeOp(a, `create-vars-${a.variables.length}`, () => runBridge("create-variables", resolveSolution(a.solution), { pou: a.pou, variables: a.variables })));
+});
 
 tool("ccw_delete_variable","Delete a global variable (omit pou) or a POU's local variable. Does not edit logic that still references it.", {
   ...solutionArg, name: z.string(), pou: z.string().optional(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
@@ -392,7 +433,12 @@ tool("ccw_create_data_type", "Create a user data type: kind=struct with fields [
   type: z.string().optional().describe("Element type for arrays"),
   dimensions: z.array(z.tuple([z.number().int(), z.number().int()])).optional(),
   backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
-}, (a) => writeOp(a, `create-type-${a.name}`, () => runBridge(a.kind === "struct" ? "create-struct" : "create-array", resolveSolution(a.solution), a)));
+  ...preflightArgs,
+}, async (a) => {
+  const pre = preflight(a, () => lintCreateDataType(lintEnv(ctx(a.solution)), a));
+  const { preflight: _p, force: _f, ...args } = a;
+  return withPreflight(pre, await writeOp(a, `create-type-${a.name}`, () => runBridge(a.kind === "struct" ? "create-struct" : "create-array", resolveSolution(a.solution), args)));
+});
 
 tool("ccw_create_define", "Create a define word (named constant substituted at compile time).", {
   ...solutionArg, name: z.string(), value: z.string(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
@@ -420,14 +466,19 @@ tool("ccw_write_pou", "Create (or replace) a POU from source text. language ST: 
   comment: z.string().optional(),
   replace: z.boolean().optional().describe("Overwrite an existing POU with this name"),
   backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
-}, (a) => writeOp(a, `write-pou-${a.name}`, async () => {
-  const kind = a.kind ?? "program", language = a.language ?? "ST";
-  let body = a.body;
-  if (language === "LD" && !/#info=\s*QLD/.test(body)) body = `#info= QLD\r\nBOF\r\n${body}\r\nEOF\r\n#end_info`;
-  const file = scratchFile(`${a.name}.xml`);
-  fs.writeFileSync(file, pouXml({ name: a.name, kind, language, variables: a.variables, body, comment: a.comment }), "utf8");
-  return runBridge("import-pou", resolveSolution(a.solution), { file, replace: !!a.replace });
-}));
+  ...preflightArgs,
+}, async (a) => {
+  const c = ctx(a.solution);
+  const pre = preflight(a, () => { const env = lintEnv(c); return lintPouWrite(env.bundle, a, env); });
+  return withPreflight(pre, await writeOp(a, `write-pou-${a.name}`, async () => {
+    const kind = a.kind ?? "program", language = a.language ?? "ST";
+    let body = a.body;
+    if (language === "LD" && !/#info=\s*QLD/.test(body)) body = `#info= QLD\r\nBOF\r\n${body}\r\nEOF\r\n#end_info`;
+    const file = scratchFile(`${a.name}.xml`);
+    fs.writeFileSync(file, pouXml({ name: a.name, kind, language, variables: a.variables, body, comment: a.comment }), "utf8");
+    return runBridge("import-pou", resolveSolution(a.solution), { file, replace: !!a.replace });
+  }));
+});
 
 tool("ccw_import_pou", "Import a POU from a CCW native XML file (e.g. produced by ccw_export_pou, possibly edited). Backs up first.", {
   ...solutionArg, file: z.string(), name: z.string().optional().describe("Override POU name"), replace: z.boolean().optional(), backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
@@ -656,7 +707,75 @@ tool("ccw_ccw_status", "Is CCW (or the Micro800 simulator) running, and is this 
   return { ccwProcesses: ccwProcesses(), lockFile: fs.existsSync(lock) ? lock : null, solutionLockedByCcw: locked, ccwInstall: CCW_DIR, ccwInstalled: fs.existsSync(path.join(CCW_DIR, "CCW.Shell.exe")), bridge: bridgeStatus() };
 });
 
-tool("ccw_open_in_ccw", "Launch the CCW GUI on the solution (for build, download, online monitoring - things the API cannot do).", solutionArg, (a) => {
+// ---------- compile & verify ----------
+tool("ccw_lint", "Offline pre-flight check of the whole project (< 1 s, CCW may stay open): what CCW's build would reject - identifier rules (128-char limit, reserved words incl. library block names like BLINK), duplicate/unknown names and types, initial values out of range, CCW's exact ST typing (INT vs DINT vs REAL, integer literals in REAL math, library calls checked against CCW's own signatures: LIMIT/MIN/MAX are DINT-only, ABS/TRUNC REAL-only), structure members read but never written, and with includeHmi the PanelView (objects off-screen for the terminal, duplicate object names 4002, duplicate state values 4053, unknown tags, HMI tags pointing at missing PLC variables). Unlike a build it reports every error, not just the first per POU. line = CCW's line number (stfLine = line in the .stf file).", {
+  ...solutionArg,
+  pou: z.string().optional().describe("Only report issues of this POU"),
+  includeHmi: z.boolean().optional().describe("Also check the PanelView app (reads the HMI via the bridge; cached, so usually fast)"),
+  refreshHmi: z.boolean().optional().describe("Re-read the PanelView app instead of using the cache"),
+}, async (a) => {
+  const c = ctx(a.solution);
+  const env = lintEnv(c);
+  let hmi = null;
+  if (a.includeHmi) {
+    const res = await hmiDump(c.sol.path, { refresh: !!a.refreshHmi });
+    const plcNames = new Set(c.db.variables.flatMap((v) => [v.name.toLowerCase(), v.alias?.toLowerCase()]).filter(Boolean));
+    hmi = { summary: summarizeHmi(res.Data), plcNames };
+  }
+  const r = lintProject({ ...env, hmi });
+  if (!a.pou) return r;
+  const issues = r.issues.filter((i) => i.pou?.toLowerCase() === a.pou.toLowerCase());
+  const errors = issues.filter((i) => i.level === "error").length;
+  return { ok: errors === 0, errors, warnings: issues.length - errors, issues };
+});
+
+tool("ccw_build", "Compile the Micro800 controller project with CCW's REAL compiler and return its errors as data - no human needs to press Build. Drives the CCW GUI (CCW.Shell's Visual Studio automation object + UI Automation to read the Output window): starts CCW minimized on a throwaway controller-only COPY of the solution, builds, reads the messages and quits without saving (~25 s, more on a cold start; Windows + CCW only). If the solution is already open in CCW it builds in that window instead (attach). Messages: pou, line (CCW's), stfLine, code, msg, source line. CCW stops at the first error in each POU - run ccw_lint for the rest (included when the build fails). The PanelView project is not built (CCW only builds it from its device view); use ccw_lint includeHmi. Download/online still need CCW (ccw_open_in_ccw).", {
+  ...solutionArg,
+  attach: z.enum(["auto", "always", "never"]).optional().describe("auto (default): build in the user's CCW window if it has the solution open, else on a copy; always: only attach; never: refuse when open"),
+  keepOpen: z.boolean().optional().describe("Leave the CCW window (on the copy) open afterwards to look at it"),
+  visible: z.boolean().optional().describe("Start CCW in a normal window instead of minimized"),
+  lint: z.boolean().optional().describe("When the build fails, also include the offline linter's findings (default true)"),
+}, async (a) => {
+  const c = ctx(a.solution);
+  const t0 = Date.now();
+  const res = await ccwBuild(c.sol.path, { attach: a.attach ?? "auto", keepOpen: !!a.keepOpen, visible: !!a.visible });
+  const parsed = parseBuildOutput(res.output);
+  const lines = new Map();
+  const srcOf = (pou) => {
+    const meta = c.db.pous.find((p) => p.name.toUpperCase() === String(pou).toUpperCase());
+    if (!meta) return null;
+    if (!lines.has(meta.name)) {
+      const f = findPouFile(c.resDir, meta.name, ".stf");
+      lines.set(meta.name, f ? { meta, text: fs.readFileSync(f, "latin1").split(/\r?\n/) } : null);
+    }
+    return lines.get(meta.name);
+  };
+  const messages = parsed.messages.map((m) => {
+    const s = m.pou ? srcOf(m.pou) : null;
+    if (!s) return m;
+    const st = s.meta.language !== "LD";
+    return { ...m, pou: s.meta.name, ...(st && m.line ? { stfLine: m.line + 1, source: s.text[m.line]?.trim() } : {}) };
+  });
+  const fromStage = (x) => (res.stageDir ? String(x).split(res.stageDir).join(res.realDir) : String(x));
+  const succeeded = parsed.succeeded ?? res.failedProjects === 0;
+  const out = {
+    succeeded, mode: res.mode, errors: parsed.errors, warnings: parsed.warnings, messages,
+    buildSummary: parsed.summary, configuration: res.configuration,
+    timings: { totalMs: Date.now() - t0, openCcwMs: res.openMs, compileMs: res.buildMs },
+    errorList: (res.errorList ?? []).map((r) => fromStage(r.name)),
+    output: fromStage(res.output).slice(-20000),
+    note: res.mode === "copy"
+      ? "Built a throwaway copy of the files on disk; the real project was not opened or changed. Build in CCW again before Download (CCW needs its own build state)."
+      : "Built in your open CCW window (its in-memory state, including unsaved edits).",
+  };
+  if (!succeeded && a.lint !== false) {
+    const r = lintProject(lintEnv(c));
+    out.lint = { errors: r.errors, warnings: r.warnings, issues: r.issues, note: "Offline linter (all errors, not just the first per POU)." };
+  }
+  return out;
+});
+
+tool("ccw_open_in_ccw", "Launch the CCW GUI on the solution (for download, online monitoring - things the API cannot do; ccw_build compiles without it).", solutionArg, (a) => {
   const sln = resolveSolution(a.solution);
   const exe = path.join(CCW_DIR, "CCW.Shell.exe");
   if (!fs.existsSync(exe)) throw new Error(`CCW not found at ${exe}`);

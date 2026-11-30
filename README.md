@@ -39,8 +39,8 @@ The first [MCP](https://modelcontextprotocol.io) server for Rockwell **Connected
 |---|---|
 | **Read any project, instantly** | Ladder rungs as readable text, every variable, cross-references, I/O map, data types, FB signatures. Parsed straight from the project files, so it works while CCW is open. |
 | **Edit through CCW's own API** | Create/replace programs from Structured Text or ladder, variables (bulk), data types, defines, controller settings. Every change is backed up and logged first. |
+| **Compile & verify without clicking Build** | `ccw_lint` checks the whole project offline in milliseconds against CCW's own rules (exact ST types, library signatures, name limits, PanelView layout) and reports every error at once; `ccw_build` runs CCW's real compiler on a throwaway copy and returns its errors as data, so Claude fixes its own mistakes before you open CCW. Writes are linted first and refused when CCW would reject them. |
 | **Build PanelView screens headlessly** | `ccw_hmi_write` creates HMI tags, alarms, screens and objects (buttons, displays, gauges, multistate indicators, built-in symbols). The output opens and builds clean in CCW. |
-| **PanelView screen editor** | A browser canvas at the panel's exact size: drag, snap, edit every property, bind tags, save straight back into the project. |
 | **Virtual staging** | Runs your ST and ladder on a virtual Micro850 (10 ms scans) against a plant model, with your real PanelView screens live on top: fault injection, forcing, trends, scripted commissioning tests. |
 | **Documentation that writes itself** | An Obsidian vault of every POU, tag and I/O point, AI summaries, and a static docs website you can deploy in one call. |
 | **Knowledge base + logbook** | Ingest manuals and specs, get answers cited to the page, and keep a linked record of diagnoses and changes. |
@@ -71,14 +71,14 @@ More in [Safety](#safety) and [SECURITY.md](SECURITY.md).
 |---|---|---|---|
 | **Read the project** | list programs/FBs, read ladder rungs as text, list variables, cross-reference any tag, I/O map, data types, block signatures, datalog sets | parses the project database (`PrjLibrary.accdb`) and POU source (`.stf`) directly | milliseconds; works while CCW is open |
 | **Edit the project** | create/delete variables (one or many per call), data types, defines; create/replace/delete POUs from Structured Text or ladder text; export POUs to XML; change controller settings (IP, serial, startup…) | .NET bridge over CCW's own Automation Interface | ~1–2 s per call once warm (the bridge boots in the background when the server starts); automatic backup first |
-| **HMI** | list every PanelView tag and the PLC address it reads, screens and their objects; create tags, alarms and screens with objects; visual screen editor | Automation Interface, on a throwaway copy | reads instant while unchanged (cached), writes ~2 s |
+| **HMI** | list every PanelView tag and the PLC address it reads, screens and their objects; create tags, alarms and screens with objects | Automation Interface, on a throwaway copy | reads instant while unchanged (cached), writes ~2 s |
 | **Virtual staging** | run the program on a virtual Micro850 against a plant model, in the browser or headless; share a one-file HTML snapshot | own ST/ladder interpreter + plant models | real time to 200× |
 | **Documentation** | generate an [Obsidian](https://obsidian.md) vault: every POU, tag, I/O point and HMI tag as a linked page, with your own notes kept across regenerations; AI summaries; static docs website + Railway deploy | builds Markdown from the readers above | ~1 s (~25 s with HMI) |
 | **Knowledge base** | ingest PDF manuals, specs, sign-off sheets and notes into the vault; ask questions and get answers cited to the exact page (`[[Manual#Page 212]]`) | PDF text extraction (pdf.js) + local BM25 search; documents that mention project tags link to them | ~0.5 s for a 65-page PDF |
 | **Logbook** | record diagnoses, changes, commissioning steps and maintenance as notes linked to the tags/POUs involved; every edit made through the server is logged automatically | Markdown notes in `Log/`, back-linked from every related page | instant |
 | **Live controller** | discover devices, controller identity, list/read global tags (with sampling), write a tag (explicit confirmation required) | built-in EtherNet/IP + CIP client | milliseconds |
 
-Not possible through CCW's API: **build, download/upload, going online, forcing**. `ccw_open_in_ccw`
+Not possible through CCW's API: **download/upload, going online, forcing** (building is done by driving the CCW GUI - `ccw_build`). `ccw_open_in_ccw`
 launches CCW on the solution for those steps.
 
 ## Requirements
@@ -173,7 +173,7 @@ Run `ccw_help` for the live list.
 | `ccw_create_variables` | many variables in one bridge call (one open/save) |
 | `ccw_create_data_type` / `ccw_create_define` | structures, arrays, defines |
 | `ccw_export_pou` / `ccw_import_pou` | POU ⇄ CCW native XML |
-| `ccw_write_pou` | create or replace a POU from ST or ladder (`.stf`) text |
+| `ccw_write_pou` | create or replace a POU from ST or ladder (`.stf`) text; linted first - CCW build errors stop the write (`force` overrides) |
 | `ccw_delete_pou` | remove a POU |
 | `ccw_hmi_info` | PanelView tags → PLC addresses, missing-variable check, screens with their objects (CCW type, position, text, function key, states, tag bindings) |
 | `ccw_hmi_write` | Create PanelView tags (linked to PLC variables), PanelView alarms and screens with objects - buttons, displays, bar graphs, gauges, multistate indicators (any number of states), built-in images, text, shapes; delete screens/tags. Backup first, `dryRun` to check; reports values CCW adjusted. Build in CCW afterwards |
@@ -210,6 +210,8 @@ Vault layout:
 
 | Tool | Description |
 |---|---|
+| `ccw_lint` | offline pre-flight check (< 1 s): every error CCW's build would report - exact INT/DINT/REAL typing, library call signatures (LIMIT/MIN/MAX are DINT-only), reserved names (incl. library blocks like BLINK), 128-char names, init values, struct members never written, and with `includeHmi` PanelView objects off-screen / duplicate names (4002) / duplicate state values (4053) / unknown tags |
+| `ccw_build` | compile the controller with CCW's real compiler: starts CCW minimized on a throwaway copy, builds, returns `succeeded` + messages with POU, line and source line, quits without saving (~25 s). Builds in your CCW window instead when you have the solution open |
 | `ccw_ccw_status` | is CCW running, is the solution locked |
 | `ccw_open_in_ccw` | launch CCW on the solution |
 | `ccw_plc_discover` | EtherNet/IP ListIdentity broadcast on all adapters |
@@ -239,8 +241,8 @@ I/O and runs commissioning scenarios. It does not replace a CCW Build.
 The **PanelView** panel shows the project's real HMI screens, live: press the actual buttons, type setpoints on
 the keypad (min/max enforced), follow Goto buttons, watch indicators, bar graphs and the alarm banner/list react to
 the virtual PLC. Values go through the HMI tag database (external tag Address -> PLC variable, memory tags local).
-Press **Read from CCW** once (bridge, ~15–30 s, instant while the HMI is unchanged; solution closed in CCW); the screens are cached and shared with the
-screen editor. A panel check lists bindings to missing tags, HMI addresses that aren't PLC globals, data-type
+Press **Read from CCW** once (bridge, ~15–30 s, instant while the HMI is unchanged; solution closed in CCW); the screens are cached
+(`%LOCALAPPDATA%\ccw-mcp\hmi-editor\`). A panel check lists bindings to missing tags, HMI addresses that aren't PLC globals, data-type
 mismatches, buttons writing tags no program uses, duplicate state values and Goto targets that don't exist.
 
 ```powershell
@@ -254,24 +256,6 @@ npm run sim:export -- C:\path\to\Solution.ccwsln   # one shareable HTML file inc
 ```
 
 There is one plant model so far: the Sanitizer and Centrifuge panel (`sim/plants/sanitizer_centrifuge.mjs`).
-
-## PanelView screen editor
-
-A browser editor for the PanelView 800 screens of a CCW project: drag objects onto an exact-size canvas
-(800×600 on a T10), snap to the screen grid, edit every property CCW exposes, bind objects to HMI tags, create
-HMI tags from PLC variables in bulk, then save straight into the project. It reads and writes through CCW's
-Automation Interface (the same path as `ccw_hmi_write`): every save takes a backup, writes the changed screens
-and tags, and reloads what CCW actually stored. Built-in CCW symbols are previewed from the local CCW install.
-
-```powershell
-cd ccw-mcp
-npm run hmi:edit -- C:\path\to\Solution.ccwsln       # opens http://localhost:5181
-```
-
-Close the solution in CCW before loading or saving, and Build in CCW afterwards. **Check** applies the changes
-in memory through CCW's API and reports errors without saving. Unsaved edits survive a page refresh.
-Limits: custom images can't be imported (add them in CCW once, then use them by name); the alarm banner and
-diagnostics screens are view-only; the number of states per object is fixed by CCW.
 
 ## Architecture
 

@@ -504,6 +504,79 @@ export async function runHmiWrite(command, slnPath, args = {}) {
   return { ...res, copiedBack: copied, dumpCache: cache };
 }
 
+// ---------- build in the CCW GUI (ccw_build) ----------
+// The Automation Interface has no Build(), so bridge `build` drives CCW.Shell itself (DTE from the Running
+// Object Table + UI Automation to read the Output window, see GuiBuild in CcwBridge.cs). It never opens the
+// real solution: it builds a fresh controller-only COPY (no HMI project -> gotcha 0 can't happen, and CCW's
+// build outputs / "dirty" state never touch the real project). If the user already has the solution open in
+// CCW, it builds in that window instead (what they would get by pressing Build).
+
+/** Fresh controller-only copy of the solution for a GUI build: <DATA_DIR>/stage/<hash>-build/<Name>/<Name>.ccwsln */
+export function stageBuildCopy(slnPath) {
+  const text = readUtf16(slnPath);
+  const root = stageRoot(slnPath, "build");
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  fs.mkdirSync(root, { recursive: true });
+  const skip = new Set(["dawncache", "gpucache", "spylistpersistence"]);
+  const isHmi = (rel) => {
+    const f = path.join(path.dirname(slnPath), rel);
+    return fs.existsSync(f) && /<CAMProjectFile>[^<]*\.pvc<\/CAMProjectFile>/i.test(readUtf16(f));
+  };
+  let projectFile = null;
+  for (const m of text.matchAll(/Project\("\{[^}]+\}"\)\s*=\s*"[^"]+",\s*"([^"]+)"/g)) {
+    const rel = m[1];
+    if (isHmi(rel)) continue;
+    const top = rel.split(/[\\/]/)[0];
+    fs.cpSync(path.join(path.dirname(slnPath), top), path.join(root, top), {
+      recursive: true,
+      filter: (src) => !skip.has(path.basename(src).toLowerCase()) && !/UserAccess\.CCW\.tmp$/i.test(src),
+    });
+    if (!projectFile && /\.accdb<\/CAMProjectFile>/i.test(readUtf16(path.join(path.dirname(slnPath), rel)))) projectFile = path.join(root, rel);
+  }
+  const slnOut = path.join(root, path.basename(slnPath));
+  writeUtf16(slnOut, filterSln(text, (rel) => !isHmi(rel)));
+  return { sln: slnOut, dir: root, projectFile };
+}
+
+/** Runs one bridge command in its own process, on exactly the solution path given (no staging). */
+function runBridgeDirect(command, slnPath, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(BRIDGE_EXE, [command, slnPath], { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+      const line = String(stdout).split(/\r?\n/).find((l) => l.startsWith(RESULT));
+      if (!line) return reject(new Error(`Bridge produced no result${err ? ` (${err.message})` : ""}: ${String(stderr || stdout).slice(-2000)}`));
+      const res = JSON.parse(line.slice(RESULT.length));
+      if (!res.ok) return reject(bridgeError(res.error));
+      resolve(res.result);
+    });
+    child.stdin.end(JSON.stringify(args));
+  });
+}
+
+let buildQueue = Promise.resolve();
+
+/**
+ * Builds the controller project with CCW's real compiler. Returns the bridge result (raw Output window text,
+ * Error List rows) plus mode "copy" | "attached" and the staged folder. attach: "auto" (build in the user's
+ * CCW window when it has the solution open, else on a copy), "always" (only attach), "never" (refuse when open).
+ */
+export function ccwBuild(slnPath, { attach = "auto", keepOpen = false, visible = false, timeoutMs = 15 * 60_000 } = {}) {
+  const job = buildQueue.then(async () => {
+    if (process.platform !== "win32") throw new Error("ccw_build needs Windows with CCW installed.");
+    if (!fs.existsSync(BRIDGE_EXE)) throw new Error(`Bridge not built: ${BRIDGE_EXE}. Run: npm run build:bridge`);
+    const open = lockedByCcw(slnPath);
+    if (open && attach === "never") throw new Error("The solution is open in CCW. Close it, or pass attach:\"auto\" to build in that CCW window.");
+    if (open || attach === "always") {
+      const res = await runBridgeDirect("build", slnPath, { attachOnly: true }, timeoutMs);
+      return { ...res, mode: "attached", stageDir: null, realDir: path.dirname(slnPath) };
+    }
+    const st = stageBuildCopy(slnPath);
+    const res = await runBridgeDirect("build", st.sln, { projectFile: st.projectFile, keepOpen, visible }, timeoutMs);
+    return { ...res, mode: "copy", stageDir: st.dir, realDir: path.dirname(slnPath) };
+  });
+  buildQueue = job.catch(() => {});
+  return job;
+}
+
 /** Copies the solution (minus browser caches) to DATA_DIR/backups/<name>/<timestamp>. */
 export function backupSolution(sol, reason = "manual") {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");

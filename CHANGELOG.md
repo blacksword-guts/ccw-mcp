@@ -3,6 +3,25 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- Compile & verify loop. `ccw_build` compiles the Micro800 project with CCW's real compiler without anyone
+  pressing Build: the bridge (`build`) starts CCW minimized on a throwaway controller-only copy (or attaches to a
+  CCW that has the solution open), calls `BuildProject` through CCW.Shell's Visual Studio automation object and
+  reads the Output window / Error List with UI Automation, then quits without saving (~25 s). Errors come back
+  as data (`pou`, `line`, `stfLine`, `code`, `msg`, `source`). The PanelView project is not built.
+- `ccw_lint`: offline pre-flight linter (< 1 s, CCW may stay open) that reports every error CCW's build would,
+  not just the first per POU: CCW's exact ST typing (no implicit INT/DINT/REAL conversion, integer literals in
+  REAL expressions, literal ranges), library calls checked against CCW's own signatures from the project
+  database (LIMIT/MIN/MAX/SEL are DINT-only, ABS/TRUNC REAL-only), names (128-char limit, IEC keywords and
+  library block names such as BLINK are reserved, duplicates), unknown types, initial values, data types,
+  structure members read but never written, and with `includeHmi` PanelView objects outside the terminal's
+  screen, duplicate object names (4002), duplicate state values (4053), unknown tags and HMI tags pointing at
+  missing PLC variables. Rules calibrated against real CCW 22 builds; zero false errors on FC_Washer.
+- Pre-flight gate: `ccw_write_pou`, `ccw_create_variable(s)` and `ccw_create_data_type` lint first and refuse
+  to write (before any bridge call or backup) when CCW would reject the result; `force:true` writes anyway,
+  `preflight:false` skips the check. Warnings are returned as `preflight`.
+- Simulator: integer bit access (`Mask.3`) and, for the linter, user structure members.
+
 ### Changed
 - Bridge calls are ~10-30x faster: ~1 s for controller reads and edits (was ~20 s), ~2 s for `ccw_hmi_write`
   (was ~35 s), `ccw_hmi_info` instant while the HMI is unchanged (was ~35 s). `CcwBridge.exe serve` runs as a
@@ -22,6 +41,11 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   which CCW validation rejects (4053). The error state now always gets the last `states` entry.
 - `ccw_hmi_write` warnings now flag object names used on more than one screen in the write (CCW validation 4002:
   names must be unique across the application) and duplicate multistate values (4053).
+
+### Removed
+- `npm run hmi:edit` (the PanelView screen editor launcher). Use `ccw_hmi_write` to build screens. The editor's
+  shared modules (`hmi-editor/cache.mjs`, `model.mjs`, `render.mjs`) stay: the simulator, `sim:export` and
+  `ccw_lint {includeHmi}` use them.
 
 ### Added
 - Virtual staging: 9 more commissioning scenarios (20 in total): low air during wash, VFD1 blower / VFD2 recirc /

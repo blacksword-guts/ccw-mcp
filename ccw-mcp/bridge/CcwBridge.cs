@@ -159,6 +159,7 @@ static class Commands
     {
         if (cmd == "ping") return new Dictionary<string, object> { { "bridge", "ok" }, { "clr", Environment.Version.ToString() }, { "x86", IntPtr.Size == 4 } };
         if (cmd == "catalog") return Catalog();
+        if (cmd == "build") return GuiBuild.Run(sln, a); // drives the CCW GUI; never opens the Automation Interface
         if (sln == null) throw new ArgumentException("solution path required");
 
         RA.CCW.AutomationInterface.Types.ICcwSolution solution = OpenSolution as RA.CCW.AutomationInterface.Types.ICcwSolution;
@@ -1109,4 +1110,307 @@ static class Commands
         }
         return res;
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Build without anyone clicking. The Automation Interface has no Build(), but CCW.Shell is a Visual Studio
+// isolated shell: it registers its DTE in the Running Object Table as "!CCW.DTE.1.0:<pid>", and
+// DTE.Solution.SolutionBuild.BuildProject(config, project, true) runs CCW's real Micro800 compiler
+// synchronously (same as the toolbar's Build). The compiler messages go to CCW's own Output window, which
+// DTE does not expose (OutputWindowPanes and ErrorList.ErrorItems stay empty), so they are read with UI
+// Automation: Output = WPF text view inside tool window ST:0:0:{34e76e81-...}, Error List rows = DataItems
+// inside ST:0:0:{d78612c7-...}. The PanelView project is not part of the VS build (BuildProject on it does
+// nothing) and its Device.Build needs a device selected in a custom-drawn tree - not covered.
+// Either attaches to a CCW that already has `sln` open, or starts CCW minimized on `sln`, builds, and quits
+// without saving. Node passes a throwaway controller-only copy for the latter (bridge.mjs ccwBuild).
+static class GuiBuild
+{
+    const string OutputPane = "ST:0:0:{34e76e81-ee4a-11d0-ae2e-00a0c90fffc3}";
+    const string ErrorPane = "ST:0:0:{d78612c7-9962-4b83-95d9-268046dad23a}";
+    const string DtePrefix = "!CCW.DTE."; // "!CCW.DTE.1.0:<pid>" on CCW 22
+
+    [System.Runtime.InteropServices.DllImport("ole32.dll")]
+    static extern int GetRunningObjectTable(int reserved, out System.Runtime.InteropServices.ComTypes.IRunningObjectTable rot);
+    [System.Runtime.InteropServices.DllImport("ole32.dll")]
+    static extern int CreateBindCtx(int reserved, out System.Runtime.InteropServices.ComTypes.IBindCtx ctx);
+
+    /// <summary>pid -> DTE object for every running CCW shell.</summary>
+    static Dictionary<int, object> RunningDtes()
+    {
+        var res = new Dictionary<int, object>();
+        System.Runtime.InteropServices.ComTypes.IRunningObjectTable rot;
+        if (GetRunningObjectTable(0, out rot) != 0) return res;
+        System.Runtime.InteropServices.ComTypes.IEnumMoniker en;
+        rot.EnumRunning(out en);
+        var m = new System.Runtime.InteropServices.ComTypes.IMoniker[1];
+        System.Runtime.InteropServices.ComTypes.IBindCtx ctx;
+        CreateBindCtx(0, out ctx);
+        while (en.Next(1, m, IntPtr.Zero) == 0)
+        {
+            string name;
+            try { m[0].GetDisplayName(ctx, null, out name); } catch { continue; }
+            if (name == null || !name.StartsWith(DtePrefix)) continue;
+            int pid;
+            if (!int.TryParse(name.Substring(name.LastIndexOf(':') + 1), out pid)) continue;
+            object o;
+            if (rot.GetObject(m[0], out o) == 0 && o != null) res[pid] = o;
+        }
+        return res;
+    }
+
+    static string Norm(string p)
+    {
+        try { return Path.GetFullPath(p).TrimEnd('\\').ToLowerInvariant(); } catch { return (p ?? "").ToLowerInvariant(); }
+    }
+
+    static string SolutionOf(object dte)
+    {
+        try { dynamic d = dte; return (string)d.Solution.FullName; } catch { return null; }
+    }
+
+    static bool ArgBool(Dictionary<string, object> a, string k, bool def)
+    {
+        object v;
+        return a.TryGetValue(k, out v) && v != null ? Convert.ToBoolean(v) : def;
+    }
+
+    static int ArgInt(Dictionary<string, object> a, string k, int def)
+    {
+        object v;
+        return a.TryGetValue(k, out v) && v != null ? Convert.ToInt32(v) : def;
+    }
+
+    static string ArgStr(Dictionary<string, object> a, string k)
+    {
+        object v;
+        return a.TryGetValue(k, out v) && v != null ? Convert.ToString(v) : null;
+    }
+
+    public static object Run(string sln, Dictionary<string, object> a)
+    {
+        if (sln == null) throw new ArgumentException("solution path required");
+        var ccwDir = Environment.GetEnvironmentVariable("CCW_INSTALL_DIR") ?? @"C:\Program Files (x86)\Rockwell Automation\CCW";
+        int startTimeout = ArgInt(a, "startTimeoutSec", 240);
+        bool keepOpen = ArgBool(a, "keepOpen", false);
+        string projectFile = ArgStr(a, "projectFile");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        MessageFilter.Register();
+        try
+        {
+            object dteObj = null;
+            int pid = 0;
+            bool attached = false;
+            foreach (var kv in RunningDtes())
+            {
+                var s = SolutionOf(kv.Value);
+                if (s != null && Norm(s) == Norm(sln)) { dteObj = kv.Value; pid = kv.Key; attached = true; break; }
+            }
+            System.Diagnostics.Process proc = null;
+            if (dteObj == null)
+            {
+                if (ArgBool(a, "attachOnly", false)) throw new InvalidOperationException("No running CCW has " + sln + " open.");
+                var exe = Path.Combine(ccwDir, "CCW.Shell.exe");
+                if (!File.Exists(exe)) throw new FileNotFoundException("CCW not found", exe);
+                var psi = new System.Diagnostics.ProcessStartInfo(exe, "\"" + sln + "\"");
+                psi.UseShellExecute = true;
+                psi.WindowStyle = ArgBool(a, "visible", false) ? System.Diagnostics.ProcessWindowStyle.Normal : System.Diagnostics.ProcessWindowStyle.Minimized;
+                proc = System.Diagnostics.Process.Start(psi);
+                pid = proc.Id;
+                Program.T("launched CCW pid " + pid);
+                var deadline = DateTime.UtcNow.AddSeconds(startTimeout);
+                while (DateTime.UtcNow < deadline)
+                {
+                    if (proc.HasExited) throw new InvalidOperationException("CCW exited during startup (code " + proc.ExitCode + ")");
+                    object o;
+                    if (RunningDtes().TryGetValue(pid, out o))
+                    {
+                        var s = SolutionOf(o);
+                        if (s != null && Norm(s) == Norm(sln)) { dteObj = o; break; }
+                    }
+                    System.Threading.Thread.Sleep(1000);
+                }
+                if (dteObj == null)
+                {
+                    var titles = WindowTitles(pid);
+                    KillQuietly(proc);
+                    throw new TimeoutException("CCW did not open the solution within " + startTimeout + " s. Its windows: " + string.Join(" | ", titles));
+                }
+            }
+            long openedMs = clock.ElapsedMilliseconds;
+            dynamic dte = dteObj;
+            try
+            {
+                string project = FindProject(dte, sln, projectFile);
+                // A just-opened solution may still be loading its devices: BuildProject then builds nothing.
+                string output = null;
+                int failed = -1;
+                long buildMs = 0;
+                string config = null;
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    if (attempt > 0 || !attached) System.Threading.Thread.Sleep(attempt == 0 ? 3000 : 5000);
+                    TryCommand(dte, "View.Output");
+                    TryCommand(dte, "Edit.ClearOutputWindow");
+                    dynamic sb = dte.Solution.SolutionBuild;
+                    config = (string)sb.ActiveConfiguration.Name;
+                    long t0 = clock.ElapsedMilliseconds;
+                    sb.BuildProject(config, project, true);
+                    buildMs = clock.ElapsedMilliseconds - t0;
+                    failed = Convert.ToInt32(sb.LastBuildInfo);
+                    output = ReadOutput(pid, 20);
+                    if (output != null && output.IndexOf("Build started", StringComparison.OrdinalIgnoreCase) >= 0) break;
+                    Program.T("build attempt " + attempt + " produced no build output");
+                }
+                TryCommand(dte, "View.ErrorList");
+                var rows = ReadErrorList(pid);
+                return new Dictionary<string, object> {
+                    { "attached", attached }, { "pid", pid }, { "solution", sln }, { "project", project }, { "configuration", config },
+                    { "failedProjects", failed }, { "output", output ?? "" }, { "errorList", rows },
+                    { "openMs", openedMs }, { "buildMs", buildMs },
+                };
+            }
+            finally
+            {
+                if (!attached && !keepOpen)
+                {
+                    try { dte.Solution.Close(false); } catch (Exception e) { Program.T("close: " + e.Message); }
+                    try { dte.Quit(); } catch (Exception e) { Program.T("quit: " + e.Message); }
+                    if (proc != null && !proc.WaitForExit(30000)) KillQuietly(proc);
+                    try
+                    {
+                        var lk = Path.Combine(Path.GetDirectoryName(sln), "UserAccess.CCW.tmp");
+                        if (File.Exists(lk)) File.Delete(lk);
+                    }
+                    catch { }
+                }
+            }
+        }
+        finally { MessageFilter.Revoke(); }
+    }
+
+    static void KillQuietly(System.Diagnostics.Process p)
+    {
+        try { if (!p.HasExited) p.Kill(); } catch { }
+    }
+
+    static void TryCommand(dynamic dte, string name)
+    {
+        try { dte.ExecuteCommand(name, ""); } catch (Exception e) { Program.T(name + ": " + e.Message); }
+    }
+
+    /// <summary>UniqueName of the controller project: the one whose file is projectFile, else the first .acfproj pointing at an .accdb.</summary>
+    static string FindProject(dynamic dte, string sln, string projectFile)
+    {
+        var dir = Path.GetDirectoryName(sln);
+        string fallback = null;
+        var seen = new List<string>();
+        foreach (dynamic p in dte.Solution.Projects)
+        {
+            string unique;
+            try { unique = (string)p.UniqueName; } catch { continue; }
+            seen.Add(unique);
+            var full = Path.Combine(dir, unique);
+            if (projectFile != null && Norm(full) == Norm(projectFile)) return unique;
+            if (fallback == null && File.Exists(full) && File.ReadAllText(full).IndexOf(".accdb", StringComparison.OrdinalIgnoreCase) >= 0) fallback = unique;
+        }
+        if (fallback != null) return fallback;
+        throw new InvalidOperationException("No Micro800 controller project in the open solution (projects: " + string.Join(", ", seen) + ")");
+    }
+
+    static System.Windows.Automation.AutomationElement MainWindow(int pid)
+    {
+        var cond = new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ProcessIdProperty, pid);
+        foreach (System.Windows.Automation.AutomationElement w in System.Windows.Automation.AutomationElement.RootElement.FindAll(System.Windows.Automation.TreeScope.Children, cond))
+        {
+            if (w.Current.AutomationId == "VisualStudioMainWindow") return w;
+        }
+        return System.Windows.Automation.AutomationElement.RootElement.FindFirst(System.Windows.Automation.TreeScope.Children, cond);
+    }
+
+    static List<string> WindowTitles(int pid)
+    {
+        var res = new List<string>();
+        try
+        {
+            var cond = new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ProcessIdProperty, pid);
+            foreach (System.Windows.Automation.AutomationElement w in System.Windows.Automation.AutomationElement.RootElement.FindAll(System.Windows.Automation.TreeScope.Children, cond))
+                res.Add(w.Current.Name);
+        }
+        catch { }
+        return res;
+    }
+
+    static System.Windows.Automation.AutomationElement ById(System.Windows.Automation.AutomationElement root, string id)
+    {
+        if (root == null) return null;
+        return root.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+            new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.AutomationIdProperty, id));
+    }
+
+    /// <summary>Full text of CCW's Output window (retries while the tool window is being created).</summary>
+    static string ReadOutput(int pid, int tries)
+    {
+        for (int i = 0; i < tries; i++)
+        {
+            try
+            {
+                var pane = ById(MainWindow(pid), OutputPane);
+                var view = ById(pane, "WpfTextView");
+                if (view != null)
+                {
+                    var tp = (System.Windows.Automation.TextPattern)view.GetCurrentPattern(System.Windows.Automation.TextPattern.Pattern);
+                    return tp.DocumentRange.GetText(-1);
+                }
+            }
+            catch (Exception e) { Program.T("read output: " + e.Message); }
+            System.Threading.Thread.Sleep(500);
+        }
+        return null;
+    }
+
+    /// <summary>Error List rows: the row's accessible name ("Severity: Error. Description: ... Line: 0") and its cell texts.</summary>
+    static List<object> ReadErrorList(int pid)
+    {
+        var rows = new List<object>();
+        try
+        {
+            var pane = ById(MainWindow(pid), ErrorPane);
+            if (pane == null) return rows;
+            var items = pane.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.DataItem));
+            var cellCond = new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Text);
+            foreach (System.Windows.Automation.AutomationElement it in items)
+            {
+                var cells = new List<string>();
+                foreach (System.Windows.Automation.AutomationElement t in it.FindAll(System.Windows.Automation.TreeScope.Descendants, cellCond))
+                    cells.Add(t.Current.Name);
+                rows.Add(new Dictionary<string, object> { { "name", it.Current.Name }, { "cells", cells } });
+            }
+        }
+        catch (Exception e) { Program.T("read error list: " + e.Message); }
+        return rows;
+    }
+}
+
+// COM calls into a busy CCW are rejected with RPC_E_CALL_REJECTED ("Application is busy"); this message
+// filter retries them (the standard Visual Studio automation pattern). Needs an STA thread (Main is [STAThread]).
+[System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("00000016-0000-0000-C000-000000000046"),
+ System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+interface IOleMessageFilter
+{
+    [System.Runtime.InteropServices.PreserveSig] int HandleInComingCall(int dwCallType, IntPtr hTaskCaller, int dwTickCount, IntPtr lpInterfaceInfo);
+    [System.Runtime.InteropServices.PreserveSig] int RetryRejectedCall(IntPtr hTaskCallee, int dwTickCount, int dwRejectType);
+    [System.Runtime.InteropServices.PreserveSig] int MessagePending(IntPtr hTaskCallee, int dwTickCount, int dwPendingType);
+}
+
+class MessageFilter : IOleMessageFilter
+{
+    [System.Runtime.InteropServices.DllImport("ole32.dll")]
+    static extern int CoRegisterMessageFilter(IOleMessageFilter newFilter, out IOleMessageFilter oldFilter);
+    public static void Register() { IOleMessageFilter old; CoRegisterMessageFilter(new MessageFilter(), out old); }
+    public static void Revoke() { IOleMessageFilter old; CoRegisterMessageFilter(null, out old); }
+    int IOleMessageFilter.HandleInComingCall(int dwCallType, IntPtr hTaskCaller, int dwTickCount, IntPtr lpInterfaceInfo) { return 0; }
+    // SERVERCALL_RETRYLATER (2): retry after 200 ms, give up after 10 minutes.
+    int IOleMessageFilter.RetryRejectedCall(IntPtr hTaskCallee, int dwTickCount, int dwRejectType) { return dwRejectType == 2 && dwTickCount < 600000 ? 200 : -1; }
+    int IOleMessageFilter.MessagePending(IntPtr hTaskCallee, int dwTickCount, int dwPendingType) { return 2; }
 }
