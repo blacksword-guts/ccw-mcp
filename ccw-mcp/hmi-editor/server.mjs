@@ -9,14 +9,14 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { resolveSolution, parseSolution } from "../src/solution.mjs";
 import { openDb } from "../src/projectdb.mjs";
 import { controllerProject } from "../src/solution.mjs";
-import { runBridge, runHmiWrite, backupSolution, DATA_DIR } from "../src/bridge.mjs";
-import { dumpToModel, reduceSchema, toSaveSpec } from "./model.mjs";
+import { runBridge, runHmiWrite, prewarmBridge, backupSolution, DATA_DIR } from "../src/bridge.mjs";
+import { reduceSchema, toSaveSpec } from "./model.mjs";
+import { CCW_DIR, hmiModelFile, loadHmiModel, sendBuiltinImage } from "./cache.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -28,11 +28,7 @@ if (!solArg) { console.error("usage: node hmi-editor/server.mjs <solution.ccwsln
 const sln = resolveSolution(solArg);
 const sol = parseSolution(sln);
 
-const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
-const IMAGE_DIR = path.join(CCW_DIR, "PVcRuntime", "Images");
-const cacheDir = path.join(DATA_DIR, "hmi-editor", crypto.createHash("sha1").update(sln.toLowerCase()).digest("hex").slice(0, 10));
-fs.mkdirSync(cacheDir, { recursive: true });
-const modelFile = path.join(cacheDir, "model.json");
+const modelFile = hmiModelFile(sln); // shared with the simulator (hmi-editor/cache.mjs)
 // Schema depends only on the CCW install: key it on the GraphicTerminal assembly's timestamp.
 const gtDll = path.join(CCW_DIR, "PackagesToLoad", "RA.CCW.AutomationInterface.GraphicTerminal.dll");
 const schemaKey = fs.existsSync(gtDll) ? String(Math.round(fs.statSync(gtDll).mtimeMs)) : "unknown";
@@ -48,12 +44,7 @@ async function exclusive(name, fn) {
   try { return await fn(); } finally { busy = null; }
 }
 
-async function loadModel() {
-  const res = await runBridge("hmi-dump", sln, { depth: 12 });
-  const model = { ...dumpToModel(res.Data), loadedAt: new Date().toISOString() };
-  writeJson(modelFile, model);
-  return model;
-}
+const loadModel = () => loadHmiModel(sln);
 
 async function getSchema() {
   const cached = readJson(schemaFile);
@@ -73,7 +64,7 @@ function plcGlobals() {
 
 // ---------- http ----------
 const MIME = { ".html": "text/html; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".bmp": "image/bmp", ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif" };
-const STATIC = [/^\/hmi-editor\/ui\/[\w.-]+$/, /^\/hmi-editor\/model\.mjs$/, /^\/src\/hmi\.mjs$/];
+const STATIC = [/^\/hmi-editor\/ui\/[\w.-]+$/, /^\/hmi-editor\/(model|render)\.mjs$/, /^\/src\/hmi\.mjs$/];
 
 const send = (res, code, body, type = "application/json") => {
   res.writeHead(code, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" });
@@ -102,13 +93,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { solution: sol.name, path: sln, model: readJson(modelFile), schemaCached: fs.existsSync(schemaFile), plcGlobals: plcGlobals(), busy });
       }
       if (url.pathname === "/api/schema") return send(res, 200, await exclusive("reading the object schema from CCW", getSchema));
-      if (url.pathname === "/api/image") {
-        const name = path.basename(url.searchParams.get("name") ?? "");
-        const file = path.join(IMAGE_DIR, name);
-        if (!name || !file.startsWith(IMAGE_DIR) || !fs.existsSync(file)) return send(res, 404, "no such built-in image", "text/plain");
-        res.writeHead(200, { "content-type": MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream", "cache-control": "max-age=86400" });
-        return res.end(fs.readFileSync(file));
-      }
+      if (url.pathname === "/api/image") return sendBuiltinImage(res, url.searchParams.get("name")) || send(res, 404, "no such built-in image", "text/plain");
       if (STATIC.some((re) => re.test(url.pathname))) {
         const file = path.join(root, url.pathname);
         if (!file.startsWith(root) || !fs.existsSync(file)) return send(res, 404, "not found", "text/plain");
@@ -129,7 +114,9 @@ const server = http.createServer(async (req, res) => {
           }
           if (body.dryRun) return { result: await runBridge("hmi-apply", sln, spec), warnings };
           const backup = backupSolution(sol, "hmi-editor");
-          const result = await runHmiWrite("hmi-apply", sln, spec);
+          // abortOnErrors: a screen is saved by replacing it whole, so a partial write would lose objects
+          const result = await runHmiWrite("hmi-apply", sln, { ...spec, abortOnErrors: true });
+          if (!result.saved) return { result, warnings, backup }; // aborted: the project is unchanged, keep the user's edits
           const model = await loadModel(); // read back what CCW actually stored
           return { result, warnings, backup, model };
         }));
@@ -145,6 +132,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(port, "127.0.0.1", () => {
   const url = `http://localhost:${port}/`;
   console.log(`HMI editor for ${sln}\n  ${url}  (Ctrl+C to stop)`);
+  prewarmBridge(sln, { controller: false, scratch: true }); // open the HMI copies in CCW now, so Load/Check/Save are quick
   if (args.includes("--open")) {
     const cmd = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
     spawn(cmd[0], cmd[1], { stdio: "ignore", detached: true }).unref();

@@ -1,5 +1,6 @@
 // PanelView editor UI. State lives in S; every edit goes through mutate() (undo + dirty tracking + draft save).
 import { colorToCss, cssToColor, defaultObject, checkModel, parsePropType, enumName, newId } from "/hmi-editor/model.mjs";
+import { renderObject as renderOne } from "/hmi-editor/render.mjs";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -93,104 +94,9 @@ function uniqueName(base) {
 }
 const anyDirty = () => { const d = S.dirty; return !!(d.screens.size || d.tags.size || d.deleteScreens.size || d.deleteTags.size); };
 
-// ---------------- enum helpers (stored values are names or numeric strings) ----------------
-// CCW enum numbers (NOT always 0..n-1: BACKCOLOR = 2, BORDER_LINE = 4). Stored values are numbers or names.
-const EN = {
-  align: { HLEFT_VTOP: 0, HLEFT_VCENTER: 1, HLEFT_VBOTTOM: 2, HCENTER_VTOP: 3, HCENTER_VCENTER: 4, HCENTER_VBOTTOM: 5, HRIGHT_VTOP: 6, HRIGHT_VCENTER: 7, HRIGHT_VBOTTOM: 8 },
-  fill: { NONE: 0, BACKCOLOR: 2, HLINES: 3, VLINES: 4, FDIAGONAL: 5, BDIAGONAL: 6, CROSSHATCH: 7, DCROSSHATCH: 8 },
-  border: { BORDER_NONE: 0, BORDER_RAISED: 1, BORDER_INSET: 2, BORDER_LINE: 4 },
-  shape: { RECTANGLE: 0, ROUNDED_RECTANGLE: 1, CIRCLE: 2, ELLIPSE: 3 },
-  stretch: { STRETCH_NONE: 0, STRETCH_STRETCH: 1, STRETCH_FIT: 2, STRETCH_FITIFLARGER: 3 },
-  orient: { ORIENTATION_AUTO: 0, ORIENTATION_LEFT: 1, ORIENTATION_BOTTOM: 2, ORIENTATION_RIGHT: 3, ORIENTATION_TOP: 4 },
-};
-function ev(value, map) {
-  if (value === undefined || value === null || value === "") return -1;
-  if (/^-?\d+$/.test(String(value))) return Number(value);
-  const k = Object.keys(map).find((n) => n.toLowerCase() === String(value).toLowerCase());
-  return k === undefined ? -1 : map[k];
-}
-
-// ---------------- rendering: objects ----------------
-const ALIGN_H = ["flex-start", "flex-start", "flex-start", "center", "center", "center", "flex-end", "flex-end", "flex-end"];
-const ALIGN_V = ["flex-start", "center", "flex-end"];
-const TEXT_ALIGN = ["left", "left", "left", "center", "center", "center", "right", "right", "right"];
-
-function textStyle(p, fallbackColor = "#000") {
-  const a = ev(p.Alignment, EN.align);
-  const ai = a < 0 ? 4 : a;
-  return `justify-content:${ALIGN_H[ai] ?? "center"};align-items:${ALIGN_V[ai % 3]};text-align:${TEXT_ALIGN[ai] ?? "center"};` +
-    `font-family:${esc(p["Font Name"] || "Arial")},sans-serif;font-size:${num(p["Font Size"], 14)}px;font-weight:${truthy(p["Font Bold"]) ? 700 : 400};` +
-    `font-style:${truthy(p["Font Italic"]) ? "italic" : "normal"};text-decoration:${truthy(p["Font Underline"]) ? "underline" : "none"};` +
-    `color:${p["Text Color"] !== undefined && p["Text Color"] !== "" ? colorToCss(p["Text Color"]) : fallbackColor};` +
-    `white-space:${truthy(p["Word Wrap"] ?? "True") ? "pre-wrap" : "pre"};padding:2px 4px;`;
-}
-function boxStyle(p, bgProp = "Background Color") {
-  const fill = ev(p["Background Fill Style"], EN.fill);
-  const bg = fill === 0 || p[bgProp] === undefined ? "transparent" : colorToCss(p[bgProp]);
-  const bs = ev(p["Border Style"], EN.border);
-  const bw = num(p["Border Width"], 0);
-  const bc = truthy(p["Use Background Color for Border"]) ? bg : colorToCss(p["Border Color"]);
-  const border = bs > 0 && bw > 0 ? `border:${bw}px solid ${bc};` : "";
-  const shadow = bs === 1 ? "box-shadow:inset 1px 1px rgba(255,255,255,.35),inset -2px -2px rgba(0,0,0,.35);" : bs === 2 ? "box-shadow:inset 2px 2px rgba(0,0,0,.35);" : "";
-  const shape = ev(p.Shape, EN.shape);
-  const radius = shape === 1 ? `border-radius:${num(p["Corner Radius"], 12)}px;` : shape >= 2 ? "border-radius:50%;" : "";
-  return `background:${bg};${border}${shadow}${radius}box-sizing:border-box;`;
-}
-const embedded = (t) => esc(t ?? "").replace(/\/\*[A-Z]:\d+\s+([^\s*]+)[^*]*\*\//g, (_, tag) => `<span class="tagref">«${esc(tag)}»</span>`);
-const imgUrl = (name) => `/api/image?name=${encodeURIComponent(name)}`;
-function imgHtml(name, stretch) {
-  const fit = ["none", "fill", "contain", "scale-down"][Math.max(0, ev(stretch, EN.stretch))] ?? "contain";
-  return `<img src="${imgUrl(name)}" alt="${esc(name)}" style="object-fit:${fit}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph',textContent:'image: '+this.alt+' (not a built-in image - only visible in CCW)'}))">`;
-}
-const STATEFUL = /PushButton|MultistateIndicator|EnableSecurity|ListIndicator/;
-
-function renderObject(o) {
-  const p = o.props, t = o.type, w = num(p.Width), h = num(p.Height);
-  const st = o.states?.[Math.min(S.previewState, (o.states?.length || 1) - 1)] ?? {};
-  if (STATEFUL.test(t) && o.states?.length) {
-    const sp = { ...p, ...st };
-    const bg = st.Color !== undefined ? colorToCss(st.Color) : colorToCss(p["Background Color"]);
-    const img = st["Image Name"] ? imgHtml(st["Image Name"], st["Image Stretch Mode"]) : "";
-    return `<div class="fill" style="${boxStyle({ ...p, "Background Fill Style": "1" })};background:${bg};${textStyle(sp, "#fff")}">${img ? `<div style="position:absolute;inset:0">${img}</div>` : ""}<span style="position:relative">${embedded(st.Text)}</span></div>`;
-  }
-  if (/^(Numeric(Display|Entry|IncrDecr))$/.test(t)) {
-    const dig = num(p["Number of Digits"], 6), dec = num(p["Number of Decimal Places"], 0);
-    const val = "8".repeat(Math.max(1, dig - dec - (dec ? 1 : 0))) + (dec ? "." + "8".repeat(dec) : "");
-    return `<div class="fill" style="${boxStyle(p)}${textStyle(p, "#fff")}" title="${esc(p["Read Tag"] || p["Write Tag"] || "")}">${val}</div>`;
-  }
-  if (/^String(Display|Entry)$/.test(t)) return `<div class="fill" style="${boxStyle(p)}${textStyle(p, "#fff")}">ABCDEF</div>`;
-  if (t === "Image") return p["Image Name"] ? imgHtml(p["Image Name"], p["Image Stretch Mode"]) : `<div class="ph">Image (no image chosen)</div>`;
-  if (t === "BarGraph") {
-    const dir = ev(p["Fill From Direction"], EN.orient);
-    const d = dir <= 0 ? (h >= w ? 2 : 1) : dir;
-    const side = { 1: "left:0;top:0;bottom:0;width:60%", 2: "left:0;right:0;bottom:0;height:60%", 3: "right:0;top:0;bottom:0;width:60%", 4: "left:0;right:0;top:0;height:60%" }[d];
-    return `<div class="fill" style="${boxStyle(p)}"><div style="position:absolute;${side};background:${colorToCss(p["Foreground Color"])}"></div></div>`;
-  }
-  if (t === "AnalogGauge" || t === "CircularScale") {
-    return `<div class="fill" style="${boxStyle(p)}"></div><svg viewBox="0 0 100 100" preserveAspectRatio="none"><circle cx="50" cy="50" r="44" fill="none" stroke="#9aa" stroke-width="3"/>` +
-      Array.from({ length: 11 }, (_, i) => { const a = (-225 + i * 27) * Math.PI / 180; return `<line x1="${50 + 36 * Math.cos(a)}" y1="${50 + 36 * Math.sin(a)}" x2="${50 + 44 * Math.cos(a)}" y2="${50 + 44 * Math.sin(a)}" stroke="#677" stroke-width="2"/>`; }).join("") +
-      `<line x1="50" y1="50" x2="74" y2="30" stroke="#d33" stroke-width="3"/><circle cx="50" cy="50" r="4" fill="#333"/></svg>`;
-  }
-  if (t === "LinearScale") return `<svg viewBox="0 0 100 100" preserveAspectRatio="none">${Array.from({ length: 11 }, (_, i) => `<line x1="${h > w ? 60 : i * 10}" y1="${h > w ? i * 10 : 40}" x2="${h > w ? 100 : i * 10}" y2="${h > w ? i * 10 : 0}" stroke="${colorToCss(p["Line Color"] ?? 0)}" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`).join("")}</svg>`;
-  if (/^(Text|AlertMessage|AlarmMessage)$/.test(t) || (p.Text !== undefined && !devSchema(t)?.childCount)) {
-    return `<div class="fill" style="${boxStyle(p)}${textStyle(p, "#000")}">${embedded(p.Text)}</div>`;
-  }
-  if (/^(Rectangle|RoundedRectangle|Ellipse|Polygon|Border|Arc|Wedge|Line|Polyline|FreeForm)$/.test(t)) {
-    const stroke = colorToCss(p["Line Color"] ?? p["Border Color"] ?? 0), sw = num(p["Line Width"] ?? p["Border Width"], 1);
-    const fill = ev(p["Background Fill Style"], EN.fill) === 0 || p["Background Color"] === undefined ? "none" : colorToCss(p["Background Color"]);
-    const ve = `vector-effect="non-scaling-stroke" stroke="${stroke}" stroke-width="${sw}"`;
-    const shape = {
-      Rectangle: `<rect x="0" y="0" width="100" height="100" fill="${fill}" ${ve}/>`, Border: `<rect x="0" y="0" width="100" height="100" fill="none" ${ve}/>`,
-      RoundedRectangle: `<rect x="0" y="0" width="100" height="100" rx="${Math.min(50, num(p["Corner Radius"], 12) * 100 / Math.max(1, w))}" fill="${fill}" ${ve}/>`,
-      Ellipse: `<ellipse cx="50" cy="50" rx="50" ry="50" fill="${fill}" ${ve}/>`, Polygon: `<polygon points="50,0 100,100 0,100" fill="${fill}" ${ve}/>`,
-      Arc: `<path d="M0,100 A100,100 0 0 1 100,0" fill="none" ${ve}/>`, Wedge: `<path d="M0,100 L0,0 A100,100 0 0 1 100,100 Z" fill="${fill}" ${ve}/>`,
-      Line: `<line x1="0" y1="0" x2="100" y2="100" ${ve}/>`, Polyline: `<polyline points="0,100 40,20 100,60" fill="none" ${ve}/>`, FreeForm: `<path d="M0,80 C30,0 60,100 100,20" fill="none" ${ve}/>`,
-    }[t];
-    return `<svg viewBox="0 0 100 100" preserveAspectRatio="none">${shape}</svg>`;
-  }
-  if (p.Text !== undefined) return `<div class="fill" style="${boxStyle(p)}${textStyle(p, "#fff")}">${embedded(p.Text)}</div>`;
-  return `<div class="ph">${esc(t)}<br>${esc(p.Name ?? "")}</div>`;
-}
+// ---------------- rendering: objects (shared with the simulator, see hmi-editor/render.mjs) ----------------
+const renderCtx = { imgUrl: (name) => `/api/image?name=${encodeURIComponent(name)}`, childCount: (t) => devSchema(t)?.childCount ?? 0, stateIndex: () => S.previewState };
+const renderObject = (o) => renderOne(o, renderCtx);
 
 // ---------------- rendering: canvas ----------------
 function renderCanvas() {
@@ -704,23 +610,26 @@ $("btnAddMatching").onclick = () => {
 async function load() {
   if (anyDirty() && !confirm("Loading from CCW discards your unsaved changes. Continue?")) return;
   try {
-    const model = await busy("Loading the PanelView application from CCW (~20 s)…", () => api("/api/load", {}));
+    const model = await busy("Loading the PanelView application from CCW (instant when unchanged, else ~15-30 s)…", () => api("/api/load", {}));
     setModel(model, true);
     await ensureSchema();
   } catch (e) { errorBox(e); }
 }
 async function ensureSchema() {
   if (S.schema) return;
-  try { S.schema = await busy("Reading object types from CCW (first time only, ~20 s)…", () => api("/api/schema")); renderAll(); }
+  try { S.schema = await busy("Reading object types from CCW (first time only, ~20-30 s)…", () => api("/api/schema")); renderAll(); }
   catch (e) { errorBox(e); }
 }
 function setModel(model, fresh) {
   const keepName = cur()?.name;
   S.model = model;
-  if (fresh) { for (const k of Object.keys(S.dirty)) S.dirty[k].clear(); S.undo = []; S.redo = []; localStorage.removeItem(draftKey()); }
+  if (fresh) { for (const k of Object.keys(S.dirty)) S.dirty[k].clear(); S.undo = []; S.redo = []; localStorage.removeItem(draftKey()); setLoadedLabel(model); }
   S.screenId = (keepName && screens().find((s) => s.name === keepName)?.id) || screens().find((s) => s.editable)?.id || screens()[0]?.id || null;
   S.sel.clear(); S.tagEdit = null;
   renderAll();
+}
+function setLoadedLabel(model, restored = false) {
+  $("projSub").textContent = `Last loaded from CCW ${new Date(model.loadedAt).toLocaleString()}${restored ? " · unsaved edits restored from this browser" : ""} · ${model.platform.type} ${model.platform.width}×${model.platform.height}`;
 }
 const savePayload = (dryRun) => ({
   model: S.model, dryRun,
@@ -744,7 +653,9 @@ async function save(dryRun) {
     await ensureSchema();
     const r = await busy(dryRun ? "Checking the changes through CCW's API…" : "Saving to CCW: backup, write, read back (~45 s)…", () => api("/api/save", savePayload(dryRun)));
     if (!dryRun && r.model) setModel(r.model, true);
-    showResult(dryRun ? "Check result (nothing saved)" : "Saved to CCW", resultHtml(r, dryRun ? "" : "<p>The screens are in the project. Open it in CCW and Build to verify.</p>"));
+    const notSaved = !dryRun && !r.result?.saved;
+    showResult(dryRun ? "Check result (nothing saved)" : notSaved ? "Not saved - the project is unchanged" : "Saved to CCW",
+      resultHtml(r, dryRun ? "" : notSaved ? "<p>CCW reported errors, so nothing was written. Your edits are still here; fix the errors below and save again.</p>" : "<p>The screens are in the project. Open it in CCW and Build to verify.</p>"));
   } catch (e) { errorBox(e); }
 }
 $("btnLoad").onclick = load; $("btnLoad2").onclick = load;
@@ -763,7 +674,7 @@ window.addEventListener("beforeunload", (e) => { if (anyDirty()) { saveDraft(); 
       S.model = st.model;
       const restored = restoreDraft(st.model.loadedAt);
       setModel(S.model, false);
-      $("projSub").textContent = `Last loaded from CCW ${new Date(st.model.loadedAt).toLocaleString()}${restored ? " · unsaved edits restored from this browser" : ""} · ${st.model.platform.type} ${st.model.platform.width}×${st.model.platform.height}`;
+      setLoadedLabel(st.model, restored);
       if (st.schemaCached) S.schema = await api("/api/schema");
       renderAll();
     } else renderAll();

@@ -20,7 +20,7 @@ await client.connect(new StdioClientTransport({ command: process.execPath, args:
 let failures = 0;
 async function call(name, a = {}, show = 400) {
   const t0 = Date.now();
-  // Bridge tools take ~20-35 s; the SDK client's default request timeout is 60 s.
+  // Bridge tools take ~1-2 s warm, but the first ones after start boot CCW (~45 s); the SDK default timeout is 60 s.
   const r = await client.callTool({ name, arguments: a }, undefined, { timeout: 10 * 60 * 1000 });
   const text = r.content?.[0]?.text ?? "";
   console.log(`${r.isError ? "FAIL" : "ok  "} ${name} (${Date.now() - t0} ms) ${text.slice(0, show).replace(/\n/g, "\n      ")}${text.length > show ? " ..." : ""}`);

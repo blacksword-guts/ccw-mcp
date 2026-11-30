@@ -9,7 +9,7 @@ import { z } from "zod";
 import { resolveSolution, parseSolution, controllerProject, resourceDir, findPouFile, readText, xmlTag } from "./solution.mjs";
 import { openDb } from "./projectdb.mjs";
 import { parseStf, rungToText, references } from "./ladder.mjs";
-import { runBridge, runHmiWrite, backupSolution, listBackups, ccwProcesses, DATA_DIR } from "./bridge.mjs";
+import { runBridge, runHmiWrite, hmiDump, prewarmBridge, bridgeStatus, backupSolution, listBackups, ccwProcesses, DATA_DIR } from "./bridge.mjs";
 import { withSession, discover } from "./cip.mjs";
 import { buildVault, writeVault, linkIndex } from "./vault.mjs";
 import { ingestFile, search, listSources, KB_EXTENSIONS } from "./kb.mjs";
@@ -170,7 +170,7 @@ PROJECT (offline, fast - reads files directly)
   ccw_block_info         signature of a library or user function block (e.g. TON, SCALER)
   ccw_logical_values     last-uploaded variable values (LogicalValues.csv)
   ccw_datalog_config     datalog sets (DlgCfg.xml)
-PROJECT EDITS (via CCW Automation Interface bridge; ~20 s each; auto-backup first; CCW must not have the solution open)
+PROJECT EDITS (via CCW Automation Interface bridge; ~1-2 s each once warm, first call after start up to ~45 s; auto-backup first; CCW must not have the solution open)
   ccw_get_config / ccw_set_config      controller settings (tcpip, serial, startup, memoryCard, ...)
   ccw_create_variable / ccw_delete_variable
   ccw_create_variables                 many variables in one call (bulk)
@@ -349,7 +349,7 @@ tool("ccw_datalog_config", "Datalog sets configured for the controller (DlgCfg.x
 });
 
 // ---------- bridge (Automation Interface) tools ----------
-tool("ccw_get_config", "Read controller configuration through CCW's Automation Interface. Sections: general, tcpip, ethernet, startup, serial, usb, lcd, remoteLcd, memoryCard, memory, modbusTcpServer, downloadSourceCode, hardFault, allowRtcChangeInRun, firmwareRtc. Slow (~20 s).", {
+tool("ccw_get_config", "Read controller configuration through CCW's Automation Interface. Sections: general, tcpip, ethernet, startup, serial, usb, lcd, remoteLcd, memoryCard, memory, modbusTcpServer, downloadSourceCode, hardFault, allowRtcChangeInRun, firmwareRtc. ~1 s once the bridge is warm.", {
   ...solutionArg, section: z.string().optional().describe("Omit for all sections"),
 }, async (a) => runBridge("get-config", resolveSolution(a.solution), { section: a.section }));
 
@@ -368,7 +368,7 @@ tool("ccw_create_variable", "Create a global variable (omit pou) or a local vari
   backup: z.boolean().optional(), log: z.boolean().optional().describe("Record this edit in the vault logbook (default true when the vault exists)"),
 }, (a) => writeOp(a, `create-var-${a.name}`, () => runBridge("create-variable", resolveSolution(a.solution), a)));
 
-tool("ccw_create_variables", "Create many global (omit pou) or POU-local variables in one bridge call (~20 s total instead of ~20 s each). Items take the same fields as ccw_create_variable; per-item failures are reported, the rest are still created.", {
+tool("ccw_create_variables", "Create many global (omit pou) or POU-local variables in one bridge call (one open/save instead of one per variable). Items take the same fields as ccw_create_variable; per-item failures are reported, the rest are still created.", {
   ...solutionArg,
   pou: z.string().optional().describe("Default POU for items without their own pou"),
   variables: z.array(z.object({
@@ -440,7 +440,8 @@ tool("ccw_delete_pou", "Delete a POU from the controller project. Backs up first
 tool("ccw_hmi_info", "PanelView 800 application data via the Automation Interface: platform, controller comms, HMI tags with the PLC address each one points to, and screens (user screens + diagnostics/alarm banner) with their objects: inferred type, position/size, text, function key and tag bindings. raw=true returns the full property tree (large).", {
   ...solutionArg, raw: z.boolean().optional(), depth: z.number().int().optional(),
 }, async (a) => {
-  const res = await runBridge("hmi-dump", resolveSolution(a.solution), { depth: a.depth ?? (a.raw ? 6 : 12) });
+  const res = await hmiDump(resolveSolution(a.solution), { depth: a.depth ?? (a.raw ? 6 : 12) });
+  prewarmBridge(resolveSolution(a.solution), { controller: false, hmi: false, scratch: true }); // an HMI write (and its dry run) usually follows
   if (a.raw) return res;
   const s = summarizeHmi(res.Data);
   const c = ctx(a.solution);
@@ -458,7 +459,7 @@ const hmiObject = z.object({
   stateCount: z.number().int().min(1).max(64).optional().describe("Number of states INCLUDING the trailing error state (multistate indicators/buttons; default 5 = 4 values + error)"),
 });
 
-tool("ccw_hmi_write", "Write PanelView 800 content: external tags (HMI tag -> PLC variable), memory tags and screens with objects (buttons, displays, bar graphs, images, text, shapes ...). Edits a throwaway copy of the HMI project via the Automation Interface, saves it, then copies the new .cha into the real project (Library.pvc untouched). Backs up first; solution must be closed in CCW. Only CCW's built-in images (systemImages in the result) - custom images cannot be imported headlessly. Build in CCW afterwards. ~35 s.", {
+tool("ccw_hmi_write", "Write PanelView 800 content: external tags (HMI tag -> PLC variable), memory tags and screens with objects (buttons, displays, bar graphs, images, text, shapes ...). Edits a throwaway copy of the HMI project via the Automation Interface, saves it, then copies the new .cha into the real project (Library.pvc untouched). Backs up first; solution must be closed in CCW. Only CCW's built-in images (systemImages in the result) - custom images cannot be imported headlessly. Build in CCW afterwards. A few seconds once the bridge is warm (first call after start ~30-45 s).", {
   ...solutionArg,
   tags: z.array(z.object({
     name: z.string(), address: z.string().describe("PLC global variable, e.g. AI_Tank_Level_Pct"), dataType: z.string().optional().describe("IEC type (BOOL, INT, DINT, REAL, STRING ...); default = the PLC variable's type"),
@@ -495,7 +496,7 @@ async function exportVault(c, dir, includeHmi) {
   const hmiCache = path.join(dir, ".ccw-mcp", "hmi-tags.json");
   let hmiTags;
   if (includeHmi) {
-    const res = await runBridge("hmi-dump", c.sol.path, { depth: 12 });
+    const res = await hmiDump(c.sol.path);
     hmiTags = summarizeHmi(res.Data).tags;
     fs.mkdirSync(path.dirname(hmiCache), { recursive: true });
     fs.writeFileSync(hmiCache, JSON.stringify(hmiTags));
@@ -511,7 +512,7 @@ async function exportVault(c, dir, includeHmi) {
 tool("ccw_export_vault", "Write the controller project as an Obsidian vault of linked Markdown: one page per POU (rungs with [[links]] to every tag), global variable, I/O point, POU-local variable, user data type and (optionally) HMI tag, plus Index/Programs/Tags/IO Map pages and findings (unused tags, multiple writers, broken HMI bindings). Re-running updates generated sections and keeps the user's notes on each page. Does not modify the CCW project.", {
   ...solutionArg,
   dir: z.string().optional().describe("Vault folder. Default: <solution folder>/<SolutionName>_Vault"),
-  includeHmi: z.boolean().optional().describe("Also add PanelView tags (uses the bridge, ~35 s)"),
+  includeHmi: z.boolean().optional().describe("Also add PanelView tags (uses the bridge; cached until the HMI files change)"),
 }, async (a) => {
   const c = ctx(a.solution);
   return { ...(await exportVault(c, vaultDirOf(c, a.dir), a.includeHmi)), open: "In Obsidian: Open folder as vault -> select this folder, then open Index.md (Graph view shows the links)." };
@@ -652,7 +653,7 @@ tool("ccw_ccw_status", "Is CCW (or the Micro800 simulator) running, and is this 
   const lock = path.join(path.dirname(sln), "UserAccess.CCW.tmp");
   let locked = false;
   if (fs.existsSync(lock)) { try { fs.closeSync(fs.openSync(lock, "r+")); } catch { locked = true; } }
-  return { ccwProcesses: ccwProcesses(), lockFile: fs.existsSync(lock) ? lock : null, solutionLockedByCcw: locked, ccwInstall: CCW_DIR, ccwInstalled: fs.existsSync(path.join(CCW_DIR, "CCW.Shell.exe")) };
+  return { ccwProcesses: ccwProcesses(), lockFile: fs.existsSync(lock) ? lock : null, solutionLockedByCcw: locked, ccwInstall: CCW_DIR, ccwInstalled: fs.existsSync(path.join(CCW_DIR, "CCW.Shell.exe")), bridge: bridgeStatus() };
 });
 
 tool("ccw_open_in_ccw", "Launch the CCW GUI on the solution (for build, download, online monitoring - things the API cannot do).", solutionArg, (a) => {
@@ -705,3 +706,5 @@ tool("ccw_plc_write", "WRITE a live value to a global variable on the running co
 });
 
 await server.connect(new StdioServerTransport());
+// Boot CCW in the background so the first bridge call does not pay the ~30 s start (CCW_BRIDGE_PREWARM=0 to skip).
+try { prewarmBridge(resolveSolution()); } catch { /* no default solution */ }

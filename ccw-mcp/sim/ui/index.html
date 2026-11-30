@@ -141,6 +141,29 @@
     </svg>
   </section>
 
+  <section class="panel pvpanel" id="pvPanel">
+    <div class="pvhead">
+      <h2>PanelView <span class="muted" id="pvSub">real screens from the CCW project</span></h2>
+      <select id="pvScreenSel" title="Jump to a screen (the panel's own Goto buttons work too)"></select>
+      <button id="pvLoad" title="Read the screens, tags and alarms from CCW (bridge; instant if unchanged, else ~15-30 s; the solution must be closed in CCW)">Read from CCW</button>
+      <label class="toggle"><input type="checkbox" id="pvShow" checked> Show</label>
+    </div>
+    <div id="pvNote" class="pvnote hidden"></div>
+    <div id="pvBody">
+      <div id="pvWrap" class="pvwrap"><div id="pvScreen" class="pvscreen"></div><div id="pvBanner" class="pvbanner hidden"></div></div>
+      <details id="pvIssuesBox" class="hidden"><summary id="pvIssuesSum"></summary><table class="list" id="pvIssues"><tbody></tbody></table></details>
+    </div>
+    <dialog id="pvKeypad">
+      <form method="dialog">
+        <div class="kptitle" id="kpTitle"></div>
+        <input id="kpInput" autocomplete="off" spellcheck="false">
+        <div class="muted" id="kpRange"></div>
+        <div class="err" id="kpErr"></div>
+        <div class="row"><button value="cancel" formnovalidate>Cancel</button><button value="ok" id="kpOk" class="on">Enter</button></div>
+      </form>
+    </dialog>
+  </section>
+
   <section class="panel tabs">
   <nav id="tabNav">
     <button data-tab="events" class="on">Events</button>
@@ -165,7 +188,7 @@
 
   <aside class="side">
     <section class="panel hmi">
-      <h2>Operator panel <span class="muted">(stands in for the PanelView)</span></h2>
+      <h2>Quick controls <span class="muted">(shortcuts; the real screens are in the PanelView panel)</span></h2>
       <div class="row modes" id="modeBtns"></div>
       <div class="seq" id="seqCards"></div>
       <div class="row wrap" id="cmdBtns"></div>

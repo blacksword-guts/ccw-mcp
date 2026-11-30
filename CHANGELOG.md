@@ -3,7 +3,41 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Changed
+- Bridge calls are ~10-30x faster: ~1 s for controller reads and edits (was ~20 s), ~2 s for `ccw_hmi_write`
+  (was ~35 s), `ccw_hmi_info` instant while the HMI is unchanged (was ~35 s). `CcwBridge.exe serve` runs as a
+  long-lived process per kind (controller, HMI, HMI scratch for dry runs), booted in the background when the MCP
+  server or the screen editor starts; the PanelView tree is cached in `%LOCALAPPDATA%\ccw-mcp\hmi-dump\` and only
+  the screens/tags/alarms a write touched are re-read. `ccw_ccw_status` shows the bridge processes. The old
+  behaviour stays available with `CCW_BRIDGE_ONESHOT=1`; also `CCW_BRIDGE_PREWARM=0`, `CCW_BRIDGE_IDLE_MIN`,
+  `CCW_BRIDGE_TRACE=1`.
+
+### Fixed
+- PanelView editor / `hmi-apply`: saving a screen that already had objects wiped it. Every object failed with
+  `NullReferenceException` and the empty screen was still saved. Replacing a screen now clears its objects in
+  place instead of deleting and recreating it, and the editor saves nothing when CCW reports any error
+  (`abortOnErrors`). It then keeps your unsaved edits and says "Not saved" instead of "Saved to CCW".
+- `hmi-apply` / `ccw_hmi_write`: multistate indicators and buttons with more than CCW's default 5 states got their
+  states shifted (the 5th value landed on the error state, the error props on a value state with a duplicate 0),
+  which CCW validation rejects (4053). The error state now always gets the last `states` entry.
+- `ccw_hmi_write` warnings now flag object names used on more than one screen in the write (CCW validation 4002:
+  names must be unique across the application) and duplicate multistate values (4053).
+
 ### Added
+- Virtual staging: 9 more commissioning scenarios (20 in total): low air during wash, VFD1 blower / VFD2 recirc /
+  VFD3 centrifuge drive faults, SR3 lock won't engage, SR3 lock won't release, centrifuge lid stuck, slow fill and
+  LT1 wire break. `test/scenarios.test.mjs` (`npm run test:scenarios -- <sln>`) runs them against the program and
+  against a mutant with the protection removed, which each scenario must catch.
+- Virtual staging: a **PanelView** panel that runs the project's real HMI screens against the virtual PLC
+  (`sim/hmi.mjs`): momentary (with a minimum hold time), maintained and multistate buttons, numeric/string entry
+  with min/max, Goto/Next/Prev screen, visibility tags, multistate indicators (unmatched value -> error state),
+  numeric displays, bar graphs, gauges, embedded text variables, alarm banner and alarm list. "Read from CCW"
+  refreshes the screens (cache shared with the screen editor, stale warning when the `.cha` changed). Panel check
+  (also in `npm run sim:run`, `--panel` for only that): missing tags, addresses that aren't PLC globals, type
+  mismatches, buttons writing unused tags, duplicate state values, Goto to missing screens. `sim:export`
+  snapshots include the screens and the built-in images they use.
+- The screen editor and the simulator share one renderer (`hmi-editor/render.mjs`) and HMI cache
+  (`hmi-editor/cache.mjs`); the HMI model now also keeps the PanelView alarm definitions.
 - `ccw_hmi_write`: PanelView alarms (`alarms`, `replaceAlarms`), `deleteScreens` / `deleteTags`, and `stateCount` for
   multistate indicators/buttons. Bridge `hmi-schema` reports real enum values and alarm / memory-tag properties.
 - PanelView screen editor (`ccw-mcp/hmi-editor/`, `npm run hmi:edit`): browser canvas at the panel's exact

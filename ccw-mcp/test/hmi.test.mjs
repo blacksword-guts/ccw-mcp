@@ -106,4 +106,17 @@ assert.deepEqual(checkWriteSpec(spec), [
   "Overview/NumericDisplay: Read Tag 'Nope' is not an HMI tag (add it under tags)",
 ]);
 
+// CCW validation 4002 (names unique across the application) and 4053 (unique state values)
+{
+  const obj = (name, extra = {}) => ({ type: "Text", name, left: 0, top: 0, width: 10, height: 10, ...extra });
+  const s = toApplySpec({ screens: [
+    { name: "A", number: 1, objects: [obj("Title"), obj("Step", { type: "MultistateIndicator", states: [{ Value: 0 }, { Value: 10 }, { Value: 10 }, { Text: "err" }] })] },
+    { name: "B", number: 2, objects: [obj("title"), obj("Other")] },
+  ] });
+  const issues = checkWriteSpec(s);
+  assert.ok(issues.some((i) => /B\/title: object name 'title' is also used on screen A .*4002/.test(i)), issues.join("\n"));
+  assert.ok(issues.some((i) => /A\/Step: state value 10 is used twice .*4053/.test(i)), issues.join("\n"));
+  assert.equal(issues.filter((i) => /Other|err/.test(i)).length, 0);
+}
+
 console.log("hmi tests passed");

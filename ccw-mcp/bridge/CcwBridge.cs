@@ -15,6 +15,10 @@ static class Program
     static readonly string CcwDir = Environment.GetEnvironmentVariable("CCW_INSTALL_DIR")
         ?? @"C:\Program Files (x86)\Rockwell Automation\CCW";
     static string[] ProbeDirs;
+    static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+    static readonly bool Tracing = Environment.GetEnvironmentVariable("CCW_BRIDGE_TRACE") == "1";
+    // Timing trace on stderr (CCW_BRIDGE_TRACE=1): "@@T <ms> <label>".
+    internal static void T(string label) { if (Tracing) { Console.Error.WriteLine("@@T " + Clock.ElapsedMilliseconds + " " + label); Console.Error.Flush(); } }
 
     [STAThread]
     static int Main(string[] args)
@@ -36,6 +40,7 @@ static class Program
         var ser = new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 256 };
         object result;
         int code = 0;
+        if (args.Length > 0 && args[0] == "serve") return Serve(realOut, ser);
         try
         {
             if (args.Length < 1) throw new ArgumentException("usage: CcwBridge <command> [solution.ccwsln]  (JSON args on stdin)");
@@ -50,10 +55,79 @@ static class Program
         }
         realOut.WriteLine("@@CCWBRIDGE@@" + ser.Serialize(result));
         realOut.Flush();
+        T("result written");
         // Close AFTER the result is out: CCW's PanelView designer sometimes crashes natively while shutting
         // down (AccessViolationException in AxDTBridge.Shutdown) - by then all work (and any Save) is done.
         Commands.CloseOpenSolution();
+        T("closed");
         return code;
+    }
+
+    // Long-lived mode (bridge.mjs keeps one per kind): one JSON request per stdin line
+    //   {"id", "cmd", "sln", "args", "keepOpen", "discard": "close"|"exit"}
+    // -> one "@@CCWBRIDGE@@{id, ok, result|error, kept}" line each. Booting CCW's CAM environment costs ~30 s
+    // once per process; after that a controller solution opens in ~1.5 s, so calls stay fast without holding
+    // anything open. keepOpen keeps the solution open for the next request with the same sln (PanelView:
+    // its open/close alone cost ~12 s) - but only when memory still equals disk (hmi-dump, or an hmi-apply
+    // that saved). Anything else (dry runs, schema probes, errors) left unsaved edits in memory: the solution
+    // is then closed, or with discard:"exit" the process exits at once (PanelView Close() takes ~9 s; the
+    // throwaway copy on disk is untouched, so nothing is lost). Exits on stdin EOF or {"cmd":"exit"}.
+    static int Serve(TextWriter realOut, JavaScriptSerializer ser)
+    {
+        realOut.WriteLine("@@CCWBRIDGE@@" + ser.Serialize(new Dictionary<string, object> { { "ready", true }, { "pid", System.Diagnostics.Process.GetCurrentProcess().Id } }));
+        realOut.Flush();
+        string line;
+        while ((line = Console.In.ReadLine()) != null)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            object id = null;
+            string sln = null, cmd = null, discard = "close";
+            Dictionary<string, object> res;
+            bool keep = false;
+            try
+            {
+                var req = ser.Deserialize<Dictionary<string, object>>(line);
+                object v;
+                if (req.TryGetValue("id", out v)) id = v;
+                cmd = req.TryGetValue("cmd", out v) ? Convert.ToString(v) : null;
+                if (cmd == "exit") break;
+                sln = req.TryGetValue("sln", out v) && v != null ? Convert.ToString(v) : null;
+                var a = req.TryGetValue("args", out v) ? v as Dictionary<string, object> : null;
+                keep = req.TryGetValue("keepOpen", out v) && v != null && Convert.ToBoolean(v);
+                if (req.TryGetValue("discard", out v) && v != null) discard = Convert.ToString(v);
+                T("request " + cmd);
+                var result = Commands.Run(cmd, sln, a ?? new Dictionary<string, object>());
+                var rd = result as Dictionary<string, object>;
+                object saved = null;
+                bool clean = cmd == "warm" || cmd == "hmi-dump" || (cmd == "hmi-apply" && rd != null && rd.TryGetValue("saved", out saved) && true.Equals(saved));
+                keep = keep && clean;
+                res = new Dictionary<string, object> { { "id", id }, { "ok", true }, { "result", result } };
+            }
+            catch (Exception ex)
+            {
+                keep = false;
+                res = new Dictionary<string, object> { { "id", id }, { "ok", false }, { "error", Describe(ex) } };
+            }
+            bool exit = !keep && discard == "exit" && Commands.HasOpenSolution;
+            res["kept"] = keep && Commands.HasOpenSolution;
+            if (exit) res["exiting"] = true;
+            realOut.WriteLine("@@CCWBRIDGE@@" + ser.Serialize(res));
+            realOut.Flush();
+            T("result written");
+            if (exit) { T("discarding by exit"); System.Diagnostics.Process.GetCurrentProcess().Kill(); }
+            if (!keep && Commands.HasOpenSolution) { Commands.CloseOpenSolution(); T("closed"); ReleaseLock(sln); }
+        }
+        Commands.CloseOpenSolution();
+        return 0;
+    }
+
+    // Close() on a solution with a PanelView project leaves its UserAccess.CCW.tmp behind (a one-shot process
+    // never noticed: it exits). The bridge only ever opens staged copies, so the stale lock is ours to remove.
+    static void ReleaseLock(string sln)
+    {
+        if (string.IsNullOrEmpty(sln)) return;
+        var lk = Path.Combine(Path.GetDirectoryName(sln), "UserAccess.CCW.tmp");
+        try { if (File.Exists(lk)) File.Delete(lk); } catch { }
     }
 
     internal static List<string> Describe(Exception ex)
@@ -87,9 +161,17 @@ static class Commands
         if (cmd == "catalog") return Catalog();
         if (sln == null) throw new ArgumentException("solution path required");
 
-        RA.CCW.AutomationInterface.Types.ICcwSolution solution =
-            RA.CCW.AutomationInterface.AIFactory.Instance.OpenCcwSolution(sln, Bool(a, "strict", true));
-        OpenSolution = solution;
+        RA.CCW.AutomationInterface.Types.ICcwSolution solution = OpenSolution as RA.CCW.AutomationInterface.Types.ICcwSolution;
+        if (solution != null && !string.Equals(OpenSolutionPath, sln, StringComparison.OrdinalIgnoreCase)) { CloseOpenSolution(); solution = null; }
+        if (solution == null)
+        {
+            solution = RA.CCW.AutomationInterface.AIFactory.Instance.OpenCcwSolution(sln, Bool(a, "strict", true));
+            OpenSolution = solution;
+            OpenSolutionPath = sln;
+            Program.T("opened");
+        }
+        else Program.T("reused open solution");
+        if (cmd == "warm") return "open";
         {
             switch (cmd)
             {
@@ -145,6 +227,8 @@ static class Commands
     }
 
     static object OpenSolution;
+    static string OpenSolutionPath;
+    public static bool HasOpenSolution { get { return OpenSolution != null; } }
 
     // Called by Main after the result line is written. Catches the corrupted-state exception CCW's PanelView
     // designer can throw on shutdown (needs HandleProcessCorruptedStateExceptions on .NET 4+).
@@ -154,6 +238,7 @@ static class Commands
     {
         var s = OpenSolution as RA.CCW.AutomationInterface.Types.ICcwSolution;
         OpenSolution = null;
+        OpenSolutionPath = null;
         if (s == null) return;
         try { s.Close(); } catch { }
     }
@@ -353,7 +438,7 @@ static class Commands
         return Props(v);
     }
 
-    // Creates many variables with one open/save of the solution (create-variable costs ~20 s per call).
+    // Creates many variables with one open/save of the solution.
     // Each item takes the same keys as create-variable; a failing item is reported and the rest still run.
     static object CreateVariables(RA.CCW.AutomationInterface.Types.ICcwSolution s, Dictionary<string, object> a)
     {
@@ -532,7 +617,37 @@ static class Commands
         if (gt == null) throw new InvalidOperationException("solution has no PanelView (graphic terminal) project");
         if (!File.Exists(gt.ChaFilePath)) throw new FileNotFoundException("HMI .cha file not found (check Library.pvc path): " + gt.ChaFilePath);
         int maxDepth = Convert.ToInt32(Str(a, "depth", "6"));
-        return new Dictionary<string, object> { { "ChaFilePath", gt.ChaFilePath }, { "Data", DumpData(gt.GetGraphicTerminalProjectData(), 0, maxDepth) } };
+        // parts: {managers:[class names], screens:[names]} -> only those subtrees (each LoadData() is exactly the
+        // matching subtree of the full dump), plus the order of the top-level managers and of the screens, so
+        // bridge.mjs can patch its cached dump after a write instead of re-reading everything (~15 s).
+        var parts = Dict(a, "parts");
+        if (parts != null)
+        {
+            var wantMgr = new HashSet<string>(List(parts, "managers").Select(x => Convert.ToString(x)));
+            var wantScr = new HashSet<string>(List(parts, "screens").Select(x => Convert.ToString(x)), StringComparer.Ordinal);
+            var order = new List<object>();
+            var managers = new Dictionary<string, object>();
+            var screenOrder = new List<object>();
+            var screens = new Dictionary<string, object>();
+            foreach (var c in gt.EnumChildren())
+            {
+                var cls = c.GetType().Name;
+                order.Add(cls);
+                if (wantMgr.Contains(cls)) managers[cls] = DumpData(c.LoadData(), 1, maxDepth);
+                if (c is RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreenManager)
+                    foreach (var sc in c.EnumChildren())
+                    {
+                        var name = Convert.ToString(sc.GetProperty("Name"));
+                        screenOrder.Add(name);
+                        if (wantScr.Contains(name)) screens[name] = DumpData(sc.LoadData(), 2, maxDepth);
+                    }
+            }
+            return new Dictionary<string, object> { { "ChaFilePath", gt.ChaFilePath }, { "Order", order }, { "Managers", managers }, { "ScreenOrder", screenOrder }, { "Screens", screens } };
+        }
+        var data = DumpData(gt.GetGraphicTerminalProjectData(), 0, maxDepth);
+        Program.T("dumped");
+        var topOrder = gt.EnumChildren().Select(c => (object)c.GetType().Name).ToList();
+        return new Dictionary<string, object> { { "ChaFilePath", gt.ChaFilePath }, { "Order", topOrder }, { "Data", data } };
     }
 
     static RA.CCW.AutomationInterface.GraphicTerminal.Types.ICcwGraphicTerminalProject Gt(RA.CCW.AutomationInterface.Types.ICcwSolution s)
@@ -725,6 +840,36 @@ static class Commands
         }
     }
 
+    /// Deletes every panel device on a screen. DeletePanelDevice is found by reflection (its parameter type is not
+    /// used anywhere else in the bridge). Returns the number removed, or -1 when the screen could not be emptied.
+    static int ClearScreen(RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreen scr, string where, List<object> errors)
+    {
+        var tb = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)scr;
+        var types = new List<Type> { scr.GetType() };
+        types.AddRange(scr.GetType().GetInterfaces());
+        System.Reflection.MethodInfo del = null;
+        foreach (var t in types)
+        {
+            del = t.GetMethods().FirstOrDefault(m => m.Name == "DeletePanelDevice" && m.GetParameters().Length == 1);
+            if (del != null) break;
+        }
+        if (del == null) { errors.Add(where + ": screen has no DeletePanelDevice"); return -1; }
+        int removed = 0;
+        foreach (var kid in tb.EnumChildren().ToList())
+        {
+            try
+            {
+                if (!del.GetParameters()[0].ParameterType.IsInstanceOfType(kid)) { errors.Add(where + ": child is not a panel device (" + kid.GetType().Name + ")"); return -1; }
+                var ok = del.Invoke(scr, new object[] { kid });
+                if (ok is bool && !(bool)ok) { errors.Add(where + ": DeletePanelDevice refused " + Convert.ToString(kid.GetProperty("Name"))); return -1; }
+                removed++;
+            }
+            catch (Exception ex) { errors.Add(where + ": DeletePanelDevice -> " + string.Join(" | ", Program.Describe(ex))); return -1; }
+        }
+        if (tb.EnumChildren().Any()) { errors.Add(where + ": " + tb.EnumChildren().Count() + " objects left after clearing"); return -1; }
+        return removed;
+    }
+
     static RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase FindByName(IEnumerable<RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase> items, string prop, string name)
     {
         if (string.IsNullOrEmpty(name) || items == null) return null;
@@ -849,16 +994,26 @@ static class Commands
             {
                 var sprops = Dict(sd, "props") ?? new Dictionary<string, object>();
                 var name = Str(sprops, "Name", null);
+                // replace: reuse the existing screen and clear its objects in place. Deleting a screen that has
+                // objects and creating a new one breaks the new one: it takes over the freed Screen Number and
+                // every CreatePanelDevice on it throws NullReferenceException (gotcha 39).
+                RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreen scr = null;
+                bool clearFailed = false;
                 if (name != null && Bool(sd, "replace", false))
                 {
                     foreach (var old in ((RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)scrMgr).EnumChildren().ToList())
                     {
                         var os = old as RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalScreen;
-                        if (os != null && string.Equals(Convert.ToString(old.GetProperty("Name")), name, StringComparison.OrdinalIgnoreCase))
-                        { scrMgr.DeleteScreen(os); done.Add(where + " deleted old screen " + name); }
+                        if (os == null || !string.Equals(Convert.ToString(old.GetProperty("Name")), name, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (scr != null) { scrMgr.DeleteScreen(os); done.Add(where + " deleted duplicate screen " + name); continue; }
+                        int removed = ClearScreen(os, where, errors);
+                        if (removed < 0) { errors.Add(where + ": could not clear screen " + name + " - nothing written to it"); clearFailed = true; break; }
+                        scr = os;
+                        done.Add(where + " cleared screen " + name + " (" + removed + " objects removed)");
                     }
+                    if (clearFailed) continue;
                 }
-                var scr = scrMgr.CreateScreen();
+                if (scr == null) scr = scrMgr.CreateScreen();
                 var stb = (RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase)scr;
                 SetGtProps(stb, sprops, where, errors);
                 int oi = 0, made = 0;
@@ -873,6 +1028,13 @@ static class Commands
                         SetGtProps(dev, Dict(od, "props"), ow, errors);
                         // stateCount: grow/shrink the state list (multistate buttons/indicators). The LAST state is
                         // the error state on CCW devices, so states are added/removed just before it.
+                        // CreateState APPENDS after the error state (CCW only moves the error state back to the
+                        // end on save/reload), so remember which child is the error state before growing and
+                        // apply the caller's states with that one last. Otherwise state N+1 lands on the error
+                        // state and the trailing "error" props land on a value state (validation error 4053
+                        // "does not have unique state values", seen 2026-11-30).
+                        RA.CCW.AutomationInterface.GraphicTerminal.Types.IGraphicTerminalTypeBase errorState = null;
+                        int errorIdx = -1;
                         object scObj;
                         if (od.TryGetValue("stateCount", out scObj) && scObj != null)
                         {
@@ -886,6 +1048,8 @@ static class Commands
                                     var victim = kids.Count >= 2 ? kids[kids.Count - 2] : kids[kids.Count - 1];
                                     if (!pd.DeleteState(victim)) { errors.Add(ow + ": DeleteState refused"); break; }
                                 }
+                                var before = dev.EnumChildren().ToList();
+                                if (before.Count > 0 && before.Count < want) { errorState = before[before.Count - 1]; errorIdx = before.Count - 1; }
                                 guard = 0;
                                 while (dev.EnumChildren().Count() < want && guard++ < 64)
                                 {
@@ -895,6 +1059,12 @@ static class Commands
                             catch (Exception ex) { errors.Add(ow + ": stateCount " + want + " -> " + string.Join(" | ", Program.Describe(ex))); }
                         }
                         var states = dev.EnumChildren().ToList();
+                        if (errorState != null)
+                        {
+                            // Same wrapper object if the AI caches them; otherwise by position (new states are appended).
+                            if (states.Remove(errorState)) states.Add(errorState);
+                            else if (errorIdx >= 0 && errorIdx < states.Count - 1) { var e = states[errorIdx]; states.RemoveAt(errorIdx); states.Add(e); }
+                        }
                         int k = 0;
                         foreach (var st in List(od, "states"))
                         {
@@ -906,7 +1076,7 @@ static class Commands
                     }
                     catch (Exception ex) { errors.Add(ow + ": " + string.Join(" | ", Program.Describe(ex))); }
                 }
-                done.Add(where + " created screen " + Convert.ToString(stb.GetProperty("Name")) + " #" + Convert.ToString(stb.GetProperty("Screen Number")) + " with " + made + " objects");
+                done.Add(where + " wrote screen " + Convert.ToString(stb.GetProperty("Name")) + " #" + Convert.ToString(stb.GetProperty("Screen Number")) + " with " + made + " objects");
             }
             catch (Exception ex) { errors.Add(where + ": " + string.Join(" | ", Program.Describe(ex))); }
         }
@@ -915,6 +1085,8 @@ static class Commands
         res["errors"] = errors;
         res["adjusted"] = Adjusted;
         if (Bool(a, "dryRun", false)) { res["saved"] = false; return res; }
+        // abortOnErrors (the screen editor): any error -> save nothing, so a half-written screen never reaches the project.
+        if (Bool(a, "abortOnErrors", false) && errors.Count > 0) { res["saved"] = false; res["aborted"] = true; return res; }
         // Safe only because bridge.mjs hands us a throwaway HMI copy whose Library.pvc points at itself (gotcha 0).
         var save = gt.GetType().GetMethod("Save", Type.EmptyTypes);
         if (save == null) throw new InvalidOperationException("graphic terminal project has no Save()");

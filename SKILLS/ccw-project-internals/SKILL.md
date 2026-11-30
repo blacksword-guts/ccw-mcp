@@ -48,6 +48,12 @@ PVc Project/Library.pvc           "App;Catalog;ABSOLUTE\folder" - absolute path 
 - No build, download, online or force API for the controller.
 
 `ccw-mcp/bridge/CcwBridge.exe <command> <sln>` wraps it (JSON on stdin, `@@CCWBRIDGE@@{json}` on stdout).
+`CcwBridge.exe serve` is the long-lived mode bridge.mjs uses: one request per stdin line
+`{id, cmd, sln, args, keepOpen, discard:"close"|"exit"}` -> `@@CCWBRIDGE@@{id, ok, result|error, kept, exiting}`; first line
+`{ready, pid}`. `warm` = just open (boots CAM). `keepOpen` is honoured only when memory equals disk (hmi-dump, warm,
+an hmi-apply that saved); otherwise the solution is closed, or the process exits with `discard:"exit"`.
+`hmi-dump {parts:{managers:[class names], screens:[names]}}` returns `{Order, Managers, ScreenOrder, Screens}`
+(each via `IGraphicTerminalTypeBase.LoadData()`); the full dump also returns `Order` (top-level manager classes).
 Commands: ping, catalog, info, get-config, set-config, create-variable, create-variables (bulk, one save), delete-variable, create-struct,
 create-array, create-define, import-program/udfb/datatypes/controller (stock, see bug below), import-pous,
 export-pou, import-pou, delete-pou, hmi-dump, hmi-schema ({depth, probeDevices}: managers + every panel-device type's property list, never saves), hmi-apply ({externalTags, memoryTags, screens, dryRun}: create + SetProperty, then CcwGraphicTerminalProject.Save() on the throwaway copy; returns done/errors/adjusted/systemImages). Rebuild with `npm run build:bridge` (csc.exe, C# 5 only).
@@ -70,7 +76,7 @@ export-pou, import-pou, delete-pou, hmi-dump, hmi-schema ({depth, probeDevices}:
 6. **No public export**: `export-pou` uses non-public `_cam5Resource.GetXmlDataImporter()` ->
    `IAcfPortControllerService.Serialize(pou, XmlServiceOption)`; XmlServiceOption is internal (use reflection,
    not `dynamic`).
-7. Each bridge call boots the CAM environment: ~20 s (controller-only staged solution), ~35 s for hmi-dump. Batch work per call when extending.
+7. Booting the CAM environment costs 12-45 s once per process (first `OpenCcwSolution`); later opens ~1-1.5 s. `GetGraphicTerminalProjectData` costs ~15 s on every call (per screen ~2-3 s via `LoadData()`), PanelView `Close()` ~9 s. Hence the `serve` processes and the dump cache in bridge.mjs.
 8. `strict=true` on OpenCcwSolution surfaces per-project errors (`OpenProjectFailedException.InnerExceptions`).
 
 ## Native POU XML (export-pou / import-pou)
