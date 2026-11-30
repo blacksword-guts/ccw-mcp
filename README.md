@@ -157,6 +157,7 @@ Run `ccw_help` for the live list.
 | `ccw_get_variable` | one variable (or I/O alias) plus every usage |
 | `ccw_cross_reference` | every rung/line that reads or writes a name |
 | `ccw_io_map` | `%IX/%QX/%IW/%QW` points with alias and comment |
+| `ccw_export_io_checkout` | commissioning checklist (CSV + Markdown): terminal → address → PLC tag → HMI objects, test step, sign-off columns |
 | `ccw_list_data_types` | user arrays/structures (optionally library types) |
 | `ccw_block_info` | parameters of TON, SCALER, user FBs…; no name lists library blocks |
 | `ccw_logical_values` | values captured at the last upload (not live) |

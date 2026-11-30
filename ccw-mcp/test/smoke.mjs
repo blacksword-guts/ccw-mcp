@@ -48,6 +48,8 @@ await call("ccw_list_variables", { scope: "global", filter: "^VAR_HMI", limit: 3
 await call("ccw_get_variable", { name: "DO_Bay1_VFD_Run" }, 700);
 await call("ccw_cross_reference", { name: "G_SYSTEM_MODE" }, 300);
 await call("ccw_io_map", { usedOnly: true }, 300);
+const checkoutDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccw-smoke-checkout-"));
+await call("ccw_export_io_checkout", { out: checkoutDir, includeHmi: false }, 400);
 await call("ccw_list_data_types", {}, 300);
 await call("ccw_block_info", { name: "TON" }, 300);
 await call("ccw_block_info", { name: "BayControlModule" }, 300);

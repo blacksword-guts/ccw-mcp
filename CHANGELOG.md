@@ -3,6 +3,13 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- `ccw_export_io_checkout`: electrical I/O checkout sheet for commissioning (CSV + printable Markdown). One row per
+  wired I/O point: terminal (embedded `I-00`/`O-00`, plug-in/expansion module + channel, or the labels from a
+  wiring-list CSV / `terminals` overrides), wire, IEC address, the PLC tag it is mapped to (I/O alias or the ST/LD
+  copy line in the I/O program; analog inputs also show the scaled tag), description, the PanelView objects that
+  show or write that tag, a test action with the expected result, and blank Result/Initials/Date columns.
+  Spares and module status words are left out unless `includeSpares`. Output files are git-ignored.
 ### Security
 - `ccw_generate_documentation` no longer publishes by default: it builds the site locally unless called with
   `deploy:true`. A deployed site always requires HTTP Basic auth - a password is generated on the first deploy,

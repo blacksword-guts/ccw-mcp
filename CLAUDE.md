@@ -66,6 +66,7 @@ MCP tools (all take optional `solution`, default env `CCW_SOLUTION`):
 | `ccw_get_variable {name}` | definition + all usages (accepts I/O aliases) |
 | `ccw_cross_reference {name}` | every rung that reads/writes a name |
 | `ccw_io_map {usedOnly}` | %IX/%QX/%IW/%QW points with alias + comment |
+| `ccw_export_io_checkout {out, format, includeHmi, refreshHmi, includeSpares, terminals, terminalsFile}` | electrical I/O checkout sheet for commissioning: CSV (Excel, UTF-8 BOM) and/or printable Markdown (default `<solution dir>/<Name>_IO_Checkout.csv/.md`, git-ignored), one row per wired point: terminal, wire, address, I/O point, PLC tag (alias, ST/LD copy line in the I/O program; analog inputs also show the engineering-unit tag one hop on), description, PanelView objects showing/writing it, test action + expected result, blank Result/Initials/Date/Notes. Spares (unused or `:= FALSE (* spare *)`) and module status words are left out (`includeSpares`). Terminals default to `I-00`/`O-00` (embedded) and `P2 CH0`/`X1 CH0` (plug-in/expansion); override with `terminals {pointOrAddress: "X1:12" \| {terminal, wire, device}}` or a wiring-list CSV (`point\|address, terminal[, wire][, device]`). Read-only |
 | `ccw_list_data_types {includeLibrary}` | user arrays/structs |
 | `ccw_block_info {name}` | FB/function signature (TON, SCALER, user FBs); no name = list library blocks |
 | `ccw_logical_values {filter}` | last uploaded values (stale snapshot) |

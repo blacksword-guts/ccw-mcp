@@ -39,3 +39,7 @@ staging_export/
 
 # --- Local preview config (absolute project paths) ---
 .claude/launch.json
+
+# --- Generated I/O checkout sheets (contain the I/O map and tag names) ---
+*_IO_Checkout.csv
+*_IO_Checkout.md
