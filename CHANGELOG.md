@@ -32,6 +32,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   `CCW_BRIDGE_TRACE=1`.
 
 ### Fixed
+- `ccw_plc_write` no longer turns bad input into 0 on the live controller. Values were converted with
+  `Number(v)`, so `"abc"` or `""` wrote 0, `12.7` into an INT wrote 12, any BOOL string other than
+  true/1/on wrote FALSE, and out-of-range USINT/STRING lengths wrapped. `src/cip.mjs` now parses each type
+  strictly (`encodeValue`): integers must be whole and in range (decimal or `16#`/`8#`/`2#`), REAL/LREAL
+  must be finite numbers, BOOL accepts only true/false, 1/0, on/off, TIME only ms or `T#1h2m3s4ms`, STRING
+  only Latin-1 up to 255 chars. Anything else throws before a Write Tag request is sent; the result's
+  `written` is the parsed value.
 - PanelView editor / `hmi-apply`: saving a screen that already had objects wiped it. Every object failed with
   `NullReferenceException` and the empty screen was still saved. Replacing a screen now clears its objects in
   place instead of deleting and recreating it, and the editor saves nothing when CCW reports any error
