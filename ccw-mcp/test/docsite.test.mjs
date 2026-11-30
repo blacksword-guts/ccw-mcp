@@ -138,5 +138,30 @@ try {
   if (srv.exitCode === null && srv.signalCode === null) await new Promise((r) => { srv.once("exit", r); srv.kill(); });
 }
 
+// Without a password it is local-only; with DOCS_PASSWORD every request needs Basic auth.
+const stop = async (p) => { if (p.exitCode === null && p.signalCode === null) await new Promise((r) => { p.once("exit", r); p.kill(); }); };
+const localOnly = spawn(process.execPath, ["server.js"], { cwd: out, env: { ...process.env, PORT: String(port + 1), DOCS_PASSWORD: "", DOCS_PUBLIC: "" }, stdio: "pipe" });
+try {
+  assert.match(String(await new Promise((r) => localOnly.stdout.once("data", r))), /127\.0\.0\.1:\d+ \(local only\)/);
+} finally { await stop(localOnly); }
+
+const authed = spawn(process.execPath, ["server.js"], { cwd: out, env: { ...process.env, PORT: String(port + 2), DOCS_USER: "eng", DOCS_PASSWORD: "s3cret-pw" }, stdio: "pipe" });
+try {
+  assert.match(String(await new Promise((r) => authed.stdout.once("data", r))), /0\.0\.0\.0:\d+ \(basic auth\)/);
+  const get = (p, cred) => fetch(`http://127.0.0.1:${port + 2}${p}`, { headers: cred ? { authorization: `Basic ${Buffer.from(cred).toString("base64")}` } : {} });
+  const anon = await get("/");
+  assert.equal(anon.status, 401);
+  assert.match(anon.headers.get("www-authenticate"), /^Basic /);
+  assert.doesNotMatch(await anon.text(), /Runs the motor/);
+  assert.equal((await get("/pous/Main.html")).status, 401);
+  assert.equal((await get("/", "eng:wrong")).status, 401);
+  assert.equal((await get("/", "ccw:s3cret-pw")).status, 401);
+  const ok = await get("/pous/Main.html", "eng:s3cret-pw");
+  assert.equal(ok.status, 200);
+  assert.match(await ok.text(), /Runs the motor/);
+  assert.match(ok.headers.get("x-robots-tag"), /noindex/);
+  assert.match(ok.headers.get("cache-control"), /private/);
+} finally { await stop(authed); }
+
 fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 console.log("docsite tests passed");

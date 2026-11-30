@@ -1,15 +1,15 @@
-\# CLAUDE.md
+# CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 
-\## Project Identity
+## Project Identity
 
-FC\_Washer is a PLC project that ties in with an HMI in software called CCW. The purpose of this project is to make an MCP server so that Claude an interact with CCW (Connected Components Workbench)
+ccw-mcp is an MCP server that lets Claude (or any MCP client) read, edit, build, simulate and document Rockwell Connected Components Workbench (CCW) projects: Micro800 controllers and PanelView 800 terminals.
 
-- PLC project: `FC_Washer.ccwsln` = `Controller/` (Micro850 2080-L50E-24QWB, firmware 22, LD logic) + `PVc Project/` (PanelView 800 2711R-T10T). See `FC_Washer_README.md` for the machine (3-bay seed dryer). **These PLC/HMI files are local only - git-ignored, not in the repo.**
+- Your CCW solution: any `.ccwsln` (`Controller/` = Micro800 project, optional `PVc Project/` = PanelView 800). Put it next to `ccw-mcp/` or point `CCW_SOLUTION` at it. **PLC/HMI project files are never committed - `.gitignore` covers them.** Gotchas below were found on a Micro850 (firmware 22) + PanelView 800 development solution named `FC_Washer`; paths that mention it are examples.
 - MCP server: `ccw-mcp/` (Node.js, stdio) + `ccw-mcp/bridge/CcwBridge.exe` (.NET x86 bridge to CCW's Automation Interface). Registered in `.mcp.json` as server `ccw` (portable: relative path, no env); default solution = the single `.ccwsln` next to `ccw-mcp/` (override with `CCW_SOLUTION`).
-- Repo: git, private GitHub, MIT. Tracked: `ccw-mcp/` (minus node_modules and the built exe/config), `SKILLS/`, docs (`README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `LICENSE`), `.mcp.json`, `.github/`.
+- Repo: public on GitHub (`blacksword-guts/ccw-mcp`), MIT. Vulnerability reports go through GitHub private reporting (`SECURITY.md`), not issues. Tracked: `ccw-mcp/` (minus node_modules and the built exe/config), `SKILLS/`, docs (`README.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `LICENSE`), `.mcp.json`, `.github/`.
 - Skills: `SKILLS/` (see Links).
 
 
@@ -32,7 +32,7 @@ Unit tests (`test/*.test.mjs`) are plain Node scripts (no framework) and need no
 
 
 
-\## Key Commands
+## Key Commands
 
 You make the commands. You are in charge of properly naming commands. Whenever you make a command, make a new entry under this header "## Key Commands" explain what the command is, how to use it, etc. Also provide a general help command.
 
@@ -90,7 +90,7 @@ MCP tools (all take optional `solution`, default env `CCW_SOLUTION`):
 | `ccw_export_vault {dir, includeHmi}` | Obsidian vault of linked Markdown (default `<solution dir>/<Name>_Vault`, git-ignored). Generated block per page between `ccw-mcp:generated` markers; text below the end marker = user notes, kept on regenerate. Pages without markers are never overwritten; removed items are reported as `stale`, never deleted. `Index.md` lists findings |
 | `ccw_list_summaries {status, kinds, limit, maxChars}` | vault pages needing an AI summary (`todo` = missing + stale; locals only if in `kinds`; project `Index` last, with POU summaries as context) |
 | `ccw_set_summaries {summaries:[{page, summary}]}` | save summaries into vault pages (kept on regenerate, editable in Obsidian) |
-| `ccw_generate_documentation {out, refreshVault, deploy, railwayProject, railwayService, railwayEnvironment}` | refresh vault -> build static docs site (default `<solution dir>/<Name>_Docs`, git-ignored) -> `railway up` -> public URL. `deploy:false` = local build only (open `index.html` or `node server.js`). Deploy target + URL remembered in `<vault>/.ccw-mcp/docs.json` |
+| `ccw_generate_documentation {out, refreshVault, deploy, authUser, rotatePassword, railwayProject, railwayService, railwayEnvironment}` | refresh vault -> build static docs site (default `<solution dir>/<Name>_Docs`, git-ignored). **Local only by default** (open `index.html` or `node server.js`, which listens on 127.0.0.1). `deploy:true` (only when the user asked to publish) -> `railway up` behind HTTP Basic auth (`DOCS_USER`/`DOCS_PASSWORD` service variables, password generated once) -> URL + `login`. Deploy target, URL and login remembered in `<vault>/.ccw-mcp/docs.json`; `rotatePassword:true` issues a new password |
 | `ccw_ccw_status` / `ccw_open_in_ccw` | CCW running / solution locked / bridge processes (`bridge`); open GUI (download, online; `ccw_build` compiles without it) |
 | `ccw_plc_discover` / `ccw_plc_identity` | find EtherNet/IP devices / identity of one |
 | `ccw_plc_list_tags` / `ccw_plc_read {tags, samples, intervalMs}` | live global variables |
@@ -98,7 +98,7 @@ MCP tools (all take optional `solution`, default env `CCW_SOLUTION`):
 
 
 
-\## Conventions
+## Conventions
 
 Same logic as "## Key Commands"
 
@@ -119,13 +119,13 @@ Same logic as "## Key Commands"
 
 
 
-\## Hard Stops
+## Hard Stops
 
 There are none.
 
 
 
-\## Gotchas
+## Gotchas
 
 You figure them out, once you figure them out. Write down under this header, what they are and how to fix them/go around them.
 
@@ -154,7 +154,7 @@ You figure them out, once you figure them out. Write down under this header, wha
 22. **Plug-in / expansion modules cannot be added headlessly** (the AI only exposes module counts). Write logic against named raw tags (`AI_..._Raw`) mapped in one I/O program with the `_IO_Px_...` lines commented out, and add the modules in CCW. The raw tags double as simulation inputs.
 23. **Driving the server when its tools are gone (better than gotcha 14):** spawn it with the SDK client - `StdioClientTransport({command:"node", args:["ccw-mcp/src/index.mjs"], env:{CCW_SOLUTION}})` + `callTool(..., undefined, {timeout: 900000})` - so every tool keeps its backup / logging / staging behaviour. Use forward slashes in paths written through bash heredocs (backslashes get eaten).
 24. **Verify ST offline first (`ccw_lint`), then `ccw_build`:** a small ST interpreter that resolves every name and type class catches most build errors and lets you run the commissioning tests scan by scan. A working one lives in the Claude_Project_Test vault (`Design/Simulation/`). Simulate at a realistic scan time (10 ms), or pulse-based timing looks wrong.
-25. **Railway deploy needs the CLI and a one-time login by the user** (`npm i -g @railway/cli`, `railway login` opens a browser - Claude can't do it). The first deploy runs `railway up --new` from the docs folder (links it), then saves project/service/environment ids in `<vault>/.ccw-mcp/docs.json`; later deploys pass those ids, so the same URL is reused even if the folder moves. Never pass a path to `railway up` - `railway up .` in a linked folder fails with "prefix not found"; the command runs with cwd = docs folder. `--no-gitignore` is passed because the repo's `.gitignore` ignores `*_Docs/` and the CLI would otherwise upload nothing. The site is public (anyone with the link) and shows the controller IP, I/O map and logic.
+25. **Railway deploy needs the CLI and a one-time login by the user** (`npm i -g @railway/cli`, `railway login` opens a browser - Claude can't do it). The first deploy runs `railway up --new` from the docs folder (links it), then saves project/service/environment ids in `<vault>/.ccw-mcp/docs.json`; later deploys pass those ids, so the same URL is reused even if the folder moves. Never pass a path to `railway up` - `railway up .` in a linked folder fails with "prefix not found"; the command runs with cwd = docs folder. `--no-gitignore` is passed because the repo's `.gitignore` ignores `*_Docs/` and the CLI would otherwise upload nothing. The site shows the controller IP, I/O map and logic, so deploying is opt-in (`deploy:true`) and always behind Basic auth: `deploy.mjs` sets `DOCS_USER`/`DOCS_PASSWORD` with `railway variables --set` (before `up` with `--skip-deploys` on an existing service, after `up --new` on a new one), and the generated `server.js` only binds `0.0.0.0` when `DOCS_PASSWORD` is set - otherwise 127.0.0.1, so a deploy without the password is unreachable, not public (`DOCS_PUBLIC=1` overrides, deliberately not exposed by the tool).
 26. **Summaries go stale on purpose:** any change to a page's generated block (logic, comments, usage) marks its summary `stale`; adding log entries does not. Summaries in the published site are still shown - re-check them with `ccw_list_summaries {status:"stale"}`.
 27. **Windows Smart App Control blocks the unsigned `CcwBridge.exe`.** Every bridge tool then fails with `spawn UNKNOWN`; Code Integrity log (`Microsoft-Windows-CodeIntegrity/Operational`, events 3033/3077) shows "did not meet the Enterprise signing level". Only the user can turn SAC off (Windows Security -> App & browser control); don't try to work around it. Offline read tools keep working.
 28. **The simulator is not CCW's compiler.** `sim/st.mjs` catches unknown names, type-class mismatches (REAL vs INT vs BOOL vs TIME) and parse errors, but CCW may still reject things it accepts (and integer literals assigned to REAL are only warnings). Always Build in CCW. Plant models live in `sim/plants/` and encode assumptions (valve types, SR1 reset on ACK, STO coast, power-to-unlock lock): edit them in the UI's Program check tab or the plant file when the real machine differs.
@@ -181,20 +181,20 @@ You figure them out, once you figure them out. Write down under this header, wha
 
 
 
-\## Links
+## Links
 
 Feel free to entry this header with links that are helpful for this project. You are in charge of this.
 
 - Server code: `ccw-mcp/README.md`, entry `ccw-mcp/src/index.mjs`, bridge `ccw-mcp/bridge/CcwBridge.cs`
 - Skills: `SKILLS/ccw-mcp-usage/SKILL.md` (how to use the tools), `SKILLS/ccw-ladder-format/SKILL.md` (.stf ladder syntax), `SKILLS/ccw-project-internals/SKILL.md` (file formats, accdb tables, Automation Interface, quirks), `SKILLS/micro800-cip/SKILL.md` (live EtherNet/IP + safety)
 - CCW install: `C:\Program Files (x86)\Rockwell Automation\CCW` (Automation Interface DLLs in `AutomationInterface\` and `PackagesToLoad\`)
-- Original solution this copy came from: `C:\PLC Projects\FC_Washer`
+- Writing a plant model for the simulator: `docs/plant-models.md`
 - MCP spec: https://modelcontextprotocol.io
 - Rockwell Micro800 programming manual (ladder instruction reference): https://literature.rockwellautomation.com/idc/groups/literature/documents/rm/2080-rm001_-en-e.pdf
 - EtherNet/IP / CIP background (ODVA): https://www.odva.org/technology-standards/key-technologies/ethernet-ip/
 
 
 
-\## Sub-Agents
+## Sub-Agents
 
 Feel free to spin up any sub-agents and delegate specific, measurable, achievable, relevant and time-bound GOALS to them.
