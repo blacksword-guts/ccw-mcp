@@ -7,41 +7,124 @@ import os from "node:os";
 
 export const PORT = 44818;
 
+// Each type: r = decode from a reply, p = strict parse of user input (throws on anything that is not
+// exactly a valid value of that type - a live write must never turn bad input into 0), w = encode a parsed value.
+const intType = (name, size, min, max, rd, wr) => ({ name, size, r: rd, p: (v) => parseInteger(v, name, min, max), w: (v) => { const x = Buffer.alloc(size); x[wr](v); return x; } });
+const bigType = (name, min, max, rd, wr) => ({ name, size: 8, r: (b, o) => b[rd](o).toString(), p: (v) => parseBigInteger(v, name, min, max), w: (v) => { const x = Buffer.alloc(8); x[wr](v); return x; } });
+const I64 = 2n ** 63n, U64 = 2n ** 64n;
+
 export const TYPES = {
-  0xc1: { name: "BOOL", size: 1, r: (b, o) => b.readUInt8(o) !== 0, w: (v) => u8(v === true || v === 1 || /^(true|1|on)$/i.test(String(v)) ? 1 : 0) },
-  0xc2: { name: "SINT", size: 1, r: (b, o) => b.readInt8(o), w: (v) => { const x = Buffer.alloc(1); x.writeInt8(Number(v)); return x; } },
-  0xc3: { name: "INT", size: 2, r: (b, o) => b.readInt16LE(o), w: (v) => { const x = Buffer.alloc(2); x.writeInt16LE(Number(v)); return x; } },
-  0xc4: { name: "DINT", size: 4, r: (b, o) => b.readInt32LE(o), w: (v) => { const x = Buffer.alloc(4); x.writeInt32LE(Number(v)); return x; } },
-  0xc5: { name: "LINT", size: 8, r: (b, o) => b.readBigInt64LE(o).toString(), w: (v) => { const x = Buffer.alloc(8); x.writeBigInt64LE(BigInt(v)); return x; } },
-  0xc6: { name: "USINT", size: 1, r: (b, o) => b.readUInt8(o), w: (v) => u8(Number(v)) },
-  0xc7: { name: "UINT", size: 2, r: (b, o) => b.readUInt16LE(o), w: (v) => { const x = Buffer.alloc(2); x.writeUInt16LE(Number(v)); return x; } },
-  0xc8: { name: "UDINT", size: 4, r: (b, o) => b.readUInt32LE(o), w: (v) => { const x = Buffer.alloc(4); x.writeUInt32LE(Number(v)); return x; } },
-  0xc9: { name: "ULINT", size: 8, r: (b, o) => b.readBigUInt64LE(o).toString(), w: (v) => { const x = Buffer.alloc(8); x.writeBigUInt64LE(BigInt(v)); return x; } },
-  0xca: { name: "REAL", size: 4, r: (b, o) => b.readFloatLE(o), w: (v) => { const x = Buffer.alloc(4); x.writeFloatLE(Number(v)); return x; } },
-  0xcb: { name: "LREAL", size: 8, r: (b, o) => b.readDoubleLE(o), w: (v) => { const x = Buffer.alloc(8); x.writeDoubleLE(Number(v)); return x; } },
-  0xd1: { name: "BYTE", size: 1, r: (b, o) => b.readUInt8(o), w: (v) => u8(Number(v)) },
-  0xd2: { name: "WORD", size: 2, r: (b, o) => b.readUInt16LE(o), w: (v) => { const x = Buffer.alloc(2); x.writeUInt16LE(Number(v)); return x; } },
-  0xd3: { name: "DWORD", size: 4, r: (b, o) => b.readUInt32LE(o), w: (v) => { const x = Buffer.alloc(4); x.writeUInt32LE(Number(v)); return x; } },
-  0xd4: { name: "LWORD", size: 8, r: (b, o) => b.readBigUInt64LE(o).toString(), w: (v) => { const x = Buffer.alloc(8); x.writeBigUInt64LE(BigInt(v)); return x; } },
+  0xc1: { name: "BOOL", size: 1, r: (b, o) => b.readUInt8(o) !== 0, p: parseBool, w: (v) => Buffer.from([v ? 1 : 0]) },
+  0xc2: intType("SINT", 1, -128, 127, (b, o) => b.readInt8(o), "writeInt8"),
+  0xc3: intType("INT", 2, -32768, 32767, (b, o) => b.readInt16LE(o), "writeInt16LE"),
+  0xc4: intType("DINT", 4, -2147483648, 2147483647, (b, o) => b.readInt32LE(o), "writeInt32LE"),
+  0xc5: bigType("LINT", -I64, I64 - 1n, "readBigInt64LE", "writeBigInt64LE"),
+  0xc6: intType("USINT", 1, 0, 255, (b, o) => b.readUInt8(o), "writeUInt8"),
+  0xc7: intType("UINT", 2, 0, 65535, (b, o) => b.readUInt16LE(o), "writeUInt16LE"),
+  0xc8: intType("UDINT", 4, 0, 4294967295, (b, o) => b.readUInt32LE(o), "writeUInt32LE"),
+  0xc9: bigType("ULINT", 0n, U64 - 1n, "readBigUInt64LE", "writeBigUInt64LE"),
+  0xca: { name: "REAL", size: 4, r: (b, o) => b.readFloatLE(o), p: (v) => parseReal(v, "REAL", 3.4028234663852886e38), w: (v) => { const x = Buffer.alloc(4); x.writeFloatLE(v); return x; } },
+  0xcb: { name: "LREAL", size: 8, r: (b, o) => b.readDoubleLE(o), p: (v) => parseReal(v, "LREAL", Number.MAX_VALUE), w: (v) => { const x = Buffer.alloc(8); x.writeDoubleLE(v); return x; } },
+  0xd1: intType("BYTE", 1, 0, 255, (b, o) => b.readUInt8(o), "writeUInt8"),
+  0xd2: intType("WORD", 2, 0, 65535, (b, o) => b.readUInt16LE(o), "writeUInt16LE"),
+  0xd3: intType("DWORD", 4, 0, 4294967295, (b, o) => b.readUInt32LE(o), "writeUInt32LE"),
+  0xd4: bigType("LWORD", 0n, U64 - 1n, "readBigUInt64LE", "writeBigUInt64LE"),
   // Micro800 TIME is a 32-bit millisecond count.
-  0xdb: { name: "TIME", size: 4, r: (b, o) => `T#${b.readInt32LE(o)}ms`, w: (v) => { const x = Buffer.alloc(4); x.writeInt32LE(parseTime(v)); return x; } },
+  0xdb: { name: "TIME", size: 4, r: (b, o) => `T#${b.readInt32LE(o)}ms`, p: parseTime, w: (v) => { const x = Buffer.alloc(4); x.writeInt32LE(v); return x; } },
   // Micro800 STRING is a SHORT_STRING: 1 length byte + characters.
-  0xda: { name: "STRING", size: null, r: (b, o) => b.toString("latin1", o + 1, o + 1 + b.readUInt8(o)), w: (v) => { const s = Buffer.from(String(v), "latin1"); return Buffer.concat([u8(s.length), s]); } },
-  0xd0: { name: "CIP_STRING", size: null, r: (b, o) => b.toString("latin1", o + 2, o + 2 + b.readUInt16LE(o)), w: (v) => { const s = Buffer.from(String(v), "latin1"); const l = Buffer.alloc(2); l.writeUInt16LE(s.length); return Buffer.concat([l, s]); } },
+  0xda: { name: "STRING", size: null, r: (b, o) => b.toString("latin1", o + 1, o + 1 + b.readUInt8(o)), p: (v) => parseString(v, "STRING", 255), w: (v) => { const s = Buffer.from(v, "latin1"); return Buffer.concat([Buffer.from([s.length]), s]); } },
+  0xd0: { name: "CIP_STRING", size: null, r: (b, o) => b.toString("latin1", o + 2, o + 2 + b.readUInt16LE(o)), p: (v) => parseString(v, "CIP_STRING", 65535), w: (v) => { const s = Buffer.from(v, "latin1"); const l = Buffer.alloc(2); l.writeUInt16LE(s.length); return Buffer.concat([l, s]); } },
 };
 
-function u8(v) { const b = Buffer.alloc(1); b.writeUInt8(v & 0xff); return b; }
+const show = (v) => (typeof v === "string" ? JSON.stringify(v) : String(v));
+const bad = (v, type, why) => new Error(`Invalid ${type} value ${show(v)}: ${why}. Nothing was written.`);
 
+function parseBool(v) {
+  if (typeof v === "boolean") return v;
+  if (v === 0 || v === 1) return v === 1;
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (["true", "1", "on"].includes(s)) return true;
+    if (["false", "0", "off"].includes(s)) return false;
+  }
+  throw bad(v, "BOOL", "use true/false, 1/0 or on/off");
+}
+
+/** Integer text: decimal, or IEC radix literals 16#FF / 8#17 / 2#1010 (underscores allowed). BigInt, or null if not an integer. */
+function intText(s) {
+  s = s.trim().replace(/_/g, "");
+  if (/^[+-]?\d+$/.test(s)) return BigInt(s);
+  const m = s.match(/^(16|8|2)#(.+)$/);
+  if (!m) return null;
+  const digits = { 16: /^[0-9a-f]+$/i, 8: /^[0-7]+$/, 2: /^[01]+$/ }[m[1]];
+  if (!digits.test(m[2])) return null;
+  return BigInt({ 16: "0x", 8: "0o", 2: "0b" }[m[1]] + m[2]);
+}
+
+function parseBigInteger(v, type, min, max) {
+  let n;
+  if (typeof v === "bigint") n = v;
+  else if (typeof v === "number") {
+    if (!Number.isInteger(v)) throw bad(v, type, "not an integer");
+    if (!Number.isSafeInteger(v)) throw bad(v, type, "too large to be exact as a number; pass it as a string");
+    n = BigInt(v);
+  } else if (typeof v === "string") {
+    n = intText(v);
+    if (n === null) throw bad(v, type, "not an integer");
+  } else throw bad(v, type, "not an integer");
+  if (n < min || n > max) throw bad(v, type, `out of range ${min}..${max}`);
+  return n;
+}
+
+function parseInteger(v, type, min, max) {
+  return Number(parseBigInteger(v, type, BigInt(min), BigInt(max)));
+}
+
+function parseReal(v, type, maxAbs) {
+  let n;
+  if (typeof v === "number") n = v;
+  else if (typeof v === "string" && /^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(v)) n = Number(v);
+  else throw bad(v, type, "not a number");
+  if (!Number.isFinite(n) || Math.abs(n) > maxAbs) throw bad(v, type, "out of range");
+  return n;
+}
+
+function parseString(v, type, maxLen) {
+  if (typeof v !== "string") throw bad(v, type, "not a string");
+  if (/[^\x00-\xff]/.test(v)) throw bad(v, type, "contains characters outside Latin-1");
+  if (v.length > maxLen) throw bad(v, type, `longer than ${maxLen} characters`);
+  return v;
+}
+
+/** TIME in milliseconds: an integer (ms) or an IEC duration like T#1h2m3s4ms / TIME#1.5s / 500ms. */
 function parseTime(v) {
-  if (typeof v === "number") return Math.round(v);
-  const s = String(v).trim().replace(/^(T|TIME)#/i, "");
-  if (/^-?\d+$/.test(s)) return Number(s);
-  let ms = 0;
-  const re = /(-?[\d.]+)\s*(ms|d|h|m|s)/gi;
-  let m;
-  const mult = { d: 864e5, h: 36e5, m: 6e4, s: 1e3, ms: 1 };
-  while ((m = re.exec(s))) ms += Number(m[1]) * mult[m[2].toLowerCase()];
-  return Math.round(ms);
+  const hint = "use integer milliseconds or a duration like T#1h2m3s4ms";
+  let ms;
+  if (typeof v === "number") {
+    if (!Number.isInteger(v)) throw bad(v, "TIME", hint);
+    ms = v;
+  } else if (typeof v === "string") {
+    const s = v.trim().replace(/^(T|TIME)#/i, "").replace(/_/g, "");
+    if (/^[+-]?\d+$/.test(s)) ms = Number(s);
+    else {
+      const m = s.match(/^(-?)((?:\d+(?:\.\d+)?(?:ms|d|h|m|s))+)$/i);
+      if (!m) throw bad(v, "TIME", hint);
+      const mult = { d: 864e5, h: 36e5, m: 6e4, s: 1e3, ms: 1 };
+      ms = 0;
+      for (const [, num, unit] of m[2].matchAll(/(\d+(?:\.\d+)?)(ms|d|h|m|s)/gi)) ms += Number(num) * mult[unit.toLowerCase()];
+      ms = Math.round(m[1] ? -ms : ms);
+    }
+  } else throw bad(v, "TIME", hint);
+  if (ms < -2147483648 || ms > 2147483647) throw bad(v, "TIME", "out of range for a 32-bit millisecond count");
+  return ms;
+}
+
+/** Strictly parses a user value for a CIP type code and encodes it. Throws on invalid input - never coerces to 0. */
+export function encodeValue(typeCode, value) {
+  const T = TYPES[typeCode];
+  if (!T) throw new Error(`Unsupported CIP type 0x${Number(typeCode).toString(16)}`);
+  const parsed = T.p(value);
+  return { type: T.name, value: typeof parsed === "bigint" ? parsed.toString() : parsed, buf: T.w(parsed) };
 }
 
 const GENERAL_STATUS = {
@@ -165,10 +248,11 @@ export class EipSession {
     let code = typeName ? Number(Object.keys(TYPES).find((k) => TYPES[k].name === String(typeName).toUpperCase())) : null;
     if (!code) code = TYPES_BY_NAME[(await this.readTag(tag)).type];
     if (!code) throw new Error(`Cannot determine CIP type for ${tag}; pass type explicitly`);
+    const enc = encodeValue(code, value); // throws before anything is sent if the value is invalid
     const head = Buffer.alloc(4); head.writeUInt16LE(code, 0); head.writeUInt16LE(1, 2);
-    const r = await this.cip(0x4d, tagPath(tag), Buffer.concat([head, TYPES[code].w(value)]));
+    const r = await this.cip(0x4d, tagPath(tag), Buffer.concat([head, enc.buf]));
     if (r.status !== 0) throw cipError(tag, r);
-    return { tag, type: TYPES[code].name, written: value };
+    return { tag, type: enc.type, written: enc.value };
   }
 
   /** Enumerates the Symbol object (class 0x6B) - global variables visible over CIP. */
