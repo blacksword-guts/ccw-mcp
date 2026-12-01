@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // ccw-mcp: MCP server for Rockwell Connected Components Workbench (CCW) / Micro800.
+import { DOTENV } from "./env.mjs"; // must stay the first import: loads ccw-mcp/.env before other modules read process.env
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -26,10 +27,19 @@ import { buildChangeReport, changeReportToMarkdown } from "./changereport.mjs";
 import { createSession } from "../sim/session.mjs";
 import { pickPlant } from "../sim/plants/index.mjs";
 import { scenariosFor } from "../sim/scenarios.mjs";
+import { readWritePolicy, describePolicy, checkWrite, ruleText, normSerial } from "./config.mjs";
+import { appendWriteLog, readWriteLog, summarizeWrites, valueHolds, newWriteId } from "./plclog.mjs";
 
 const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
 
 const server = new McpServer({ name: "ccw-mcp", version: "1.0.0" });
+
+// Live PLC write policy: read once at start from the REAL environment (the MCP client's config), never from .env.
+const PLC_WRITE = readWritePolicy(process.env);
+const PLC_WRITE_LOG = path.join(DATA_DIR, "plc-writes.jsonl");
+if (DOTENV?.loaded.length) console.error(`ccw-mcp: loaded ${DOTENV.loaded.join(", ")} from ${DOTENV.file}`);
+if (DOTENV?.ignored.length) console.error(`ccw-mcp: WARNING ignored ${DOTENV.ignored.join(", ")} in ${DOTENV.file} - live-write settings are only read from the MCP client's config, never from .env`);
+console.error(`ccw-mcp: ${describePolicy(PLC_WRITE)}`);
 
 // ---------- shared helpers ----------
 function ctx(solution) {
@@ -245,7 +255,8 @@ LIVE CONTROLLER (EtherNet/IP CIP, global variables only)
   ccw_plc_identity       vendor/product/firmware/serial of one controller
   ccw_plc_list_tags      global variables visible over CIP
   ccw_plc_read           read one or more tags (optionally sample repeatedly)
-  ccw_plc_write          write a tag (requires confirm=true - this changes a running machine)
+  ccw_plc_write          write a tag - this changes a running machine. ${PLC_WRITE.mode === "off" ? "NOT AVAILABLE: live writes are off. The user enables them in their MCP client's config (env CCW_PLC_WRITE=1 + CCW_PLC_WRITE_TAGS allowlist), never in .env" : `enabled: ${describePolicy(PLC_WRITE)}`}
+                         every attempt (also refused ones) is logged to ${PLC_WRITE_LOG} and, when the vault exists, the logbook
 NOT POSSIBLE HEADLESSLY: download/upload, go online, forcing, building the PanelView project. Do those in CCW (ccw_open_in_ccw). (ccw_build compiles the controller by driving the CCW GUI.)`;
 
 tool("ccw_help", "List every ccw-mcp tool, what it does, and the limitations of this server.", {}, () => HELP);
@@ -883,8 +894,18 @@ tool("ccw_change_report", "Draft a Management of Change (MOC) record for a proje
     }).reverse();
   } else warnings.push("no vault/logbook - section 2 has only the reason you gave (ccw_export_vault creates one; edits are logged from then on)");
 
+  // live writes to this project's controller in the change window (write log, independent of the vault)
+  let liveWrites = [];
+  try {
+    const projIp = defaultIp(c);
+    liveWrites = summarizeWrites(readWriteLog(PLC_WRITE_LOG, {
+      since: from.takenAt ? new Date(from.takenAt).getTime() - 60_000 : undefined,
+      until: to.takenAt ? new Date(to.takenAt).getTime() + 60_000 : undefined,
+    })).filter((w) => (projIp && w.ip === projIp) || (w.solution && path.resolve(w.solution).toLowerCase() === path.resolve(c.sol.path).toLowerCase()));
+  } catch (e) { warnings.push(`live write log not read: ${e.message}`); }
+
   const report = buildChangeReport({
-    diff, toSnap, logEntries, evidence,
+    diff, toSnap, logEntries, evidence, liveWrites,
     meta: { id: a.id, title: a.title, reason: a.reason, requestedBy: a.requestedBy, preparedBy: a.preparedBy, changeType: a.changeType ?? "permanent", revertBy: a.revertBy, solution: { name: c.sol.name, path: c.sol.path }, controller: { catalog: c.db.configuration, ip: defaultIp(c) }, hmiUsage },
   });
   const stamp = new Date().toISOString().slice(0, 10);
@@ -896,7 +917,7 @@ tool("ccw_change_report", "Draft a Management of Change (MOC) record for a proje
   return {
     file, from: from.label, to: to.label, identical: diff.identical, summary: diff.summary,
     whatChanged: report.what, flags: report.flags.map((f) => `${f.area}: ${f.text}${f.items.length ? ` (${f.items.slice(0, 6).join(", ")}${f.items.length > 6 ? " ..." : ""})` : ""}`),
-    evidence: report.evidence, logEntries: logEntries.map((e) => e.page), warnings,
+    evidence: report.evidence, logEntries: logEntries.map((e) => e.page), liveWrites: liveWrites.map((w) => `${w.time} ${w.tag} = ${JSON.stringify(w.value)}: ${w.outcome}`), warnings,
     note: "DRAFT: fill in sections 2 (if empty), 4 (review questions, hazards), the field tests and approvals, then sign. Contains logic and tag names - git ignores *_MOC_*.md.",
   };
 });
@@ -1013,18 +1034,116 @@ tool("ccw_plc_read", "Read live values of global variables (e.g. ['VAR_HMI_Mode_
   return rounds.length === 1 ? rounds[0] : rounds;
 }));
 
-tool("ccw_plc_write", "WRITE a live value to a global variable on the running controller. This can move real equipment: only call after the user explicitly approved this exact tag and value, and pass confirm=true.", {
+// ---------- live write: only registered when the user enabled it in the MCP client's config (src/config.mjs) ----------
+
+/** Asks the user directly through MCP elicitation (the client shows a dialog the model cannot answer). */
+async function askUserToApprove(message) {
+  try {
+    const r = await server.server.elicitInput({
+      message,
+      requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "Write this value to the controller now", default: false } }, required: ["approve"] },
+    }, { timeout: 10 * 60_000 });
+    return r.action === "accept" && r.content?.approve === true ? { status: "approved" } : { status: "declined", detail: r.action };
+  } catch (e) {
+    if (/does not support/i.test(e.message)) return { status: "unsupported" };
+    return { status: "declined", detail: `no answer (${e.message})` }; // timeouts and errors never count as approval
+  }
+}
+
+/** Logbook entry for a write attempt when the vault exists; never fails the call. */
+function logWriteToVault(c, rec) {
+  if (!c) return null;
+  const vault = path.join(c.sol.dir, `${c.sol.name}_Vault`);
+  if (!fs.existsSync(vault)) return null;
+  try {
+    const val = JSON.stringify(rec.value);
+    const title = rec.outcome === "written" ? `Live write ${rec.tag} = ${val}` : `Live write ${rec.outcome} ${rec.tag} = ${val}`;
+    const summary = {
+      written: `${rec.tag} changed from ${JSON.stringify(rec.before)} to ${JSON.stringify(rec.after)} on ${rec.ip}${rec.holds === false ? " - the value did NOT hold (the program probably overwrote it)" : ""}.`,
+      failed: `Write of ${val} to ${rec.tag} on ${rec.ip} failed: ${rec.error}.`,
+      refused: `ccw-mcp refused a write of ${val} to ${rec.tag}: ${rec.why}. Nothing was written.`,
+      declined: `The user did not approve a write of ${val} to ${rec.tag} (${rec.why}). Nothing was written.`,
+    }[rec.outcome] ?? rec.outcome;
+    const { id, tag, ...rest } = rec;
+    const details = [`Reason given: ${rec.reason || "_(none)_"}`, "", "```json", JSON.stringify({ id, tag, ...rest }, null, 2), "```", "", `Full record: \`${PLC_WRITE_LOG}\` (id ${id}).`].join("\n");
+    return addEntry(vault, { title, kind: "plc-write", summary, details, related: [rec.tag], status: null, recordedBy: "ccw-mcp (automatic)" }, linkIndex(buildVault(projectModel(c)))).page;
+  } catch (e) { return `not logged: ${e.message}`; }
+}
+
+if (PLC_WRITE.mode !== "off") tool("ccw_plc_write", `WRITE a live value to a global variable on the running controller. This can move real equipment. ${PLC_WRITE.mode === "unrestricted"
+  ? "The user runs this server in UNRESTRICTED mode (any tag/value/controller) - still only write what the user asked for in chat."
+  : `Gated by the user's policy: ${PLC_WRITE.rules.length ? `allowed ${PLC_WRITE.rules.map(ruleText).join(", ")}` : "no tags allowed yet"}; other tags, values out of range and other controllers are refused. Where the client supports it, the user is asked to approve each write in a dialog.`} Only call after the user asked for this exact tag and value. Every attempt, refused ones included, is logged.`, {
   ...plcArg, tag: z.string(), value: z.union([z.string(), z.number(), z.boolean()]),
   type: z.string().optional().describe("CIP type (BOOL, INT, DINT, REAL, TIME, STRING...). Read first if omitted."),
-  confirm: z.boolean().describe("Must be true"),
+  reason: z.string().min(3).describe("Why this write is being made (goes into the write log and the logbook)"),
 }, async (a) => {
-  if (a.confirm !== true) throw new Error("Refusing to write without confirm=true (explicit user approval).");
-  return withSession(plcIp(a), async (s) => {
-    const before = await s.readTag(a.tag).catch(() => null);
-    const res = await s.writeTag(a.tag, a.value, a.type);
-    const after = await s.readTag(a.tag).catch(() => null);
-    return { ...res, before: before?.value, after: after?.value };
-  });
+  const id = newWriteId();
+  let c = null, projectIp = null;
+  try { c = ctx(a.solution); projectIp = defaultIp(c); } catch { /* no solution: only a pinned or explicit IP can be used */ }
+  const base = { id, mode: PLC_WRITE.mode, tag: a.tag, value: a.value, type: a.type ?? null, reason: a.reason, solution: c?.sol.path ?? null, client: server.server.getClientVersion()?.name ?? null };
+  const record = (rec) => {
+    const full = { ...base, ...rec };
+    appendWriteLog(PLC_WRITE_LOG, full);
+    return full;
+  };
+  const stop = (outcome, why, extra = {}) => {
+    let rec = { ...base, ...extra, phase: outcome, outcome, why };
+    try { rec = record(rec); } catch (e) { why += ` (and the write log could not be written: ${e.message})`; }
+    const logged = logWriteToVault(c, rec);
+    throw new Error(`${outcome === "declined" ? "Not approved" : "Refused"} - nothing was written: ${why}.${logged ? ` Logged: ${logged}.` : ""}${outcome === "refused" && PLC_WRITE.mode === "gated" ? " Only the user can change what may be written (CCW_PLC_WRITE_TAGS / CCW_PLC_WRITE_POLICY in their MCP client's config, then restart the server) - do not try other tags or values to get around this." : ""}`);
+  };
+
+  const check = checkWrite(PLC_WRITE, { tag: a.tag, value: a.value, ip: a.ip, projectIp });
+  const ip = check.target ?? a.ip ?? projectIp;
+  base.ip = ip ?? null;
+  if (!check.allowed) stop("refused", check.reason);
+  if (!ip) stop("refused", "no controller IP: pass ip or open a solution whose DevicePref.xml has one");
+
+  let approval = { status: "not asked (unrestricted mode)" };
+  if (PLC_WRITE.mode === "gated") {
+    approval = await askUserToApprove(`ccw-mcp wants to WRITE to the running controller ${ip}:\n\n  ${a.tag} := ${JSON.stringify(a.value)}${a.type ? ` (${a.type})` : ""}\n\nReason given by the AI: ${a.reason}\n\nThis can move real equipment. Approve only if you asked for exactly this.`);
+    if (approval.status === "declined") stop("declined", `user approval dialog: ${approval.detail}`);
+  }
+  base.approval = approval.status === "unsupported" ? "client has no approval dialog (gate + client permission only)" : approval.status;
+
+  let attempted = false;
+  try {
+    return await withSession(ip, async (s) => {
+      const identity = await s.identity().catch(() => null);
+      base.controller = identity ? { productName: identity.productName, serial: identity.serial, revision: identity.revision } : null;
+      if (PLC_WRITE.mode === "gated" && PLC_WRITE.serial) {
+        if (!identity) stop("refused", "could not read the controller identity to check the pinned serial");
+        if (normSerial(identity.serial) !== PLC_WRITE.serial) stop("refused", `controller serial ${identity.serial} at ${ip} is not the pinned ${PLC_WRITE.serial}`);
+      }
+      const before = await s.readTag(a.tag).catch(() => null);
+      // Written BEFORE the write: if this fails, nothing is sent to the controller.
+      try { record({ phase: "attempt", before: before?.value ?? null }); } catch (e) { throw new Error(`Refused - nothing was written: the write log ${PLC_WRITE_LOG} could not be written (${e.message}); live writes are only made with a record.`); }
+      attempted = true;
+      let res;
+      try { res = await s.writeTag(a.tag, a.value, a.type); } catch (e) {
+        const rec = { ...base, phase: "result", outcome: "failed", before: before?.value ?? null, error: e.message };
+        try { record(rec); } catch { /* attempt line already there */ }
+        const logged = logWriteToVault(c, rec);
+        throw new Error(`${e.message}${logged ? ` (logged: ${logged})` : ""}`);
+      }
+      const after = await s.readTag(a.tag).catch(() => null);
+      const holds = valueHolds(res.written, after?.value);
+      const rec = { ...base, phase: "result", outcome: "written", type: res.type, written: res.written, before: before?.value ?? null, after: after?.value ?? null, holds };
+      try { record(rec); } catch { /* attempt line already there */ }
+      const logged = logWriteToVault(c, rec);
+      return {
+        ...res, before: rec.before, after: rec.after, holds, mode: PLC_WRITE.mode, approval: base.approval, id, log: PLC_WRITE_LOG, logbook: logged,
+        ...(holds === false ? { warning: "The value read back differs from the value written: the program probably overwrites this tag every scan. Check the logic before writing again." } : {}),
+      };
+    });
+  } catch (e) {
+    if (!attempted && !/^(Refused|Not approved)/.test(e.message)) {
+      // never reached the write (connection, identity): record that nothing was written
+      const rec = { ...base, phase: "result", outcome: "failed", error: e.message, wrote: false };
+      try { record(rec); } catch { /* ignore */ }
+    }
+    throw e;
+  }
 });
 
 await server.connect(new StdioServerTransport());
