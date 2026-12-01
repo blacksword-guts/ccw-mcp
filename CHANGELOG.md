@@ -4,8 +4,6 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 ### Added
-- [Writing a plant model](docs/plant-models.md) and a tested template plant (`sim/plants/_example_tank.mjs`,
-  `test/plants.test.mjs`).
 - `ccw_export_io_checkout`: electrical I/O checkout sheet for commissioning (CSV + printable Markdown). One row per
   wired I/O point: terminal (embedded `I-00`/`O-00`, plug-in/expansion module + channel, or the labels from a
   wiring-list CSV / `terminals` overrides), wire, IEC address, the PLC tag it is mapped to (I/O alias or the ST/LD
@@ -19,6 +17,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   `runs-clean`); machine scenarios, mutants, the process drawing, panel buttons and plant settings now come from
   the plant module (`scenarios`, `mutants`, `drawing`, `meta.buttons`, `config`, `assumptions`), and the UI
   hides what a plant doesn't provide. `sim:export` bundles every plant in `sim/plants/`.
+- `SECURITY.md`: vulnerabilities are reported through GitHub private vulnerability reporting, not public issues.
 ### Removed
 - The Sanitizer and Centrifuge plant model and its 20 machine-specific scenarios and mutants.
 ### Security
@@ -30,6 +29,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   public. Pages also send `x-robots-tag: noindex` and `cache-control: private` when protected. Sites deployed
   with an earlier version are still public until you redeploy (or delete the Railway service).
 ### Added
+- [Writing a plant model](docs/plant-models.md) and a tested template plant (`sim/plants/_example_tank.mjs`,
+  `test/plants.test.mjs`).
 - Compile & verify loop. `ccw_build` compiles the Micro800 project with CCW's real compiler without anyone
   pressing Build: the bridge (`build`) starts CCW minimized on a throwaway controller-only copy (or attaches to a
   CCW that has the solution open), calls `BuildProject` through CCW.Shell's Visual Studio automation object and
