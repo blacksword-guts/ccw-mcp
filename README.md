@@ -65,22 +65,6 @@ More in [Safety](#safety) and [SECURITY.md](SECURITY.md).
 
 ---
 
-## Features in detail
-
-| Area | What you can do | How it works | Speed |
-|---|---|---|---|
-| **Read the project** | list programs/FBs, read ladder rungs as text, list variables, cross-reference any tag, I/O map, data types, block signatures, datalog sets | parses the project database (`PrjLibrary.accdb`) and POU source (`.stf`) directly | milliseconds; works while CCW is open |
-| **Edit the project** | create/delete variables (one or many per call), data types, defines; create/replace/delete POUs from Structured Text or ladder text; export POUs to XML; change controller settings (IP, serial, startup…) | .NET bridge over CCW's own Automation Interface | ~1–2 s per call once warm (the bridge boots in the background when the server starts); automatic backup first |
-| **HMI** | list every PanelView tag and the PLC address it reads, screens and their objects; create tags, alarms and screens with objects | Automation Interface, on a throwaway copy | reads instant while unchanged (cached), writes ~2 s |
-| **Virtual staging** | run the program on a virtual Micro850 against a plant model, in the browser or headless; share a one-file HTML snapshot | own ST/ladder interpreter + plant models | real time to 200× |
-| **Documentation** | generate an [Obsidian](https://obsidian.md) vault: every POU, tag, I/O point and HMI tag as a linked page, with your own notes kept across regenerations; AI summaries; static docs website (local, or Railway behind a login) | builds Markdown from the readers above | ~1 s (~25 s with HMI) |
-| **Knowledge base** | ingest PDF manuals, specs, sign-off sheets and notes into the vault; ask questions and get answers cited to the exact page (`[[Manual#Page 212]]`) | PDF text extraction (pdf.js) + local BM25 search; documents that mention project tags link to them | ~0.5 s for a 65-page PDF |
-| **Logbook** | record diagnoses, changes, commissioning steps and maintenance as notes linked to the tags/POUs involved; every edit made through the server is logged automatically | Markdown notes in `Log/`, back-linked from every related page | instant |
-| **Live controller** | discover devices, controller identity, list/read global tags (with sampling), write a tag (off unless you enable it; allowlist + log) | built-in EtherNet/IP + CIP client | milliseconds |
-
-Not possible through CCW's API: **download/upload, going online, forcing** (building is done by driving the CCW GUI - `ccw_build`). `ccw_open_in_ccw`
-launches CCW on the solution for those steps.
-
 ## Requirements
 
 - Windows 10/11 with **CCW 22** installed (default `C:\Program Files (x86)\Rockwell Automation\CCW`)
