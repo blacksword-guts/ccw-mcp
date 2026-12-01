@@ -20,7 +20,12 @@ import { listSummaries, setSummaries } from "./summaries.mjs";
 import { buildSite } from "./docsite.mjs";
 import { deployRailway, loadDocsConfig, saveDocsConfig, newDocsPassword } from "./deploy.mjs";
 import { summarizeHmi, unknownScreenTags, toApplySpec, checkWriteSpec } from "./hmi.mjs";
-import { buildCheckout, toCsv, toMarkdown, parseTerminalsCsv } from "./checkout.mjs";
+import { buildCheckout, toCsv, toMarkdown, parseTerminalsCsv, hmiIndicators } from "./checkout.mjs";
+import { loadSnapshot, diffSnapshots, diffToMarkdown, resolveSide, namesInChanges } from "./diff.mjs";
+import { buildChangeReport, changeReportToMarkdown } from "./changereport.mjs";
+import { createSession } from "../sim/session.mjs";
+import { pickPlant } from "../sim/plants/index.mjs";
+import { scenariosFor } from "../sim/scenarios.mjs";
 
 const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
 
@@ -216,6 +221,9 @@ PROJECT EDITS (via CCW Automation Interface bridge; ~1-2 s each once warm, first
 COMPILE & VERIFY
   ccw_lint {pou,includeHmi}            offline pre-flight: CCW's name rules, exact ST typing vs CCW's library signatures, init values, UDT use, PanelView layout/names/tags - every error at once, < 1 s
   ccw_build {attach,keepOpen}          compile with CCW's real compiler (drives CCW minimized on a throwaway copy, ~25 s) -> structured errors with source lines
+CHANGE REVIEW (offline; sides = "current", "latest[~N]", a backup name/prefix, a date, or a path)
+  ccw_diff {from,to,pou}               what changed between two project states: rungs before/after, ST lines, locals, tags, I/O, types, scan order, settings, HMI changed?
+  ccw_change_report {from,to,reason}   Management of Change (MOC) draft: description, reason (+logbook), impact, risk flags, evidence (lint, sim scenarios, build), test steps, approvals to sign
 DOCUMENTATION
   ccw_export_vault                     project -> Obsidian vault of linked Markdown (POUs, tags, I/O, data types, HMI); keeps your notes on regenerate
   ccw_list_summaries                   vault pages missing (or with stale) 1-2 sentence AI summaries, with context to write them
@@ -745,6 +753,153 @@ tool("ccw_backup", "Snapshot the whole solution folder (minus caches) to the ccw
 });
 
 tool("ccw_list_backups", "List ccw-mcp backups of a solution (newest first). Restore = copy a backup folder back over the solution while CCW is closed.", solutionArg, (a) => listBackups(parseSolution(resolveSolution(a.solution)).name));
+
+// ---------- change review (src/diff.mjs, src/changereport.mjs) ----------
+const sideArg = (def) => z.string().optional().describe(`Project state: "current", "latest" (newest backup), "latest~N" (N backups further back), a backup name or unique prefix (ccw_list_backups), an ISO date/time (the first backup taken at or after it = the project as it was before the first change since then), or a path to a solution/folder. Default ${def}`);
+
+/** Both sides of a comparison, loaded as snapshots. */
+function diffSides(a) {
+  const current = resolveSolution(a.solution);
+  const backups = listBackups(parseSolution(current).name);
+  const from = resolveSide(a.from ?? "latest", { current, backups });
+  const to = resolveSide(a.to ?? "current", { current, backups });
+  if (path.resolve(from.path).toLowerCase() === path.resolve(to.path).toLowerCase()) throw new Error(`from and to are the same project state (${from.label})`);
+  const toSnap = loadSnapshot(to.path, to);
+  return { current, from, to, diff: diffSnapshots(loadSnapshot(from.path, from), toSnap), toSnap };
+}
+
+/** Only one POU's part of a diff. */
+function onlyPou(diff, pou) {
+  const want = pou.toLowerCase();
+  const pous = diff.pous.filter((p) => p.name.toLowerCase() === want);
+  const empty = { added: [], removed: [], changed: [] };
+  return { ...diff, pous, globals: empty, io: empty, dataTypes: empty, defines: empty, scanOrder: null, config: [], hmi: null, identical: !pous.length };
+}
+
+tool("ccw_diff", "Compare two states of the project - a ccw-mcp backup, the current project or any copy - as a PLC engineer reads it: POUs added/removed/changed with LD rungs before/after (aligned rung by rung, with the contacts/coils/blocks that were removed and added) and ST line hunks, POU locals, global variables (type, initial value, retain, alias, comment), I/O point aliases/comments, user data types, defines, program scan order, controller settings files (comms, datalog, recipes) and whether the PanelView application changed (its screens are encrypted in the .cha, so only that it changed). Offline and read-only (< 1 s); CCW may stay open. Default: the newest backup (taken before the last ccw-mcp edit) against the current project.", {
+  ...solutionArg,
+  from: sideArg('"latest"'),
+  to: sideArg('"current"'),
+  pou: z.string().optional().describe("Only this POU"),
+  format: z.enum(["markdown", "json", "summary"]).optional().describe("markdown (default): summary + readable diff; json: full structured diff; summary: counts only"),
+}, (a) => {
+  let { diff } = diffSides(a);
+  if (a.pou) diff = onlyPou(diff, a.pou);
+  if (a.format === "json") return diff;
+  const head = { from: diff.from, to: diff.to, identical: diff.identical, summary: diff.summary };
+  return a.format === "summary" ? head : { ...head, markdown: diffToMarkdown(diff) };
+});
+
+/** Runs the commissioning scenarios (common + plant model) headlessly on a solution; one evidence row each. */
+async function scenarioEvidence(slnPath) {
+  const bundle = loadBundle(slnPath);
+  const plant = pickPlant(bundle);
+  const rows = [];
+  for (const sc of scenariosFor(plant)) {
+    const ses = createSession(bundle, plant);
+    let res;
+    try { res = await sc.run(ses); } catch (e) { res = { checks: [{ ok: false, text: `crashed: ${e.message}` }] }; }
+    const failed = res.checks.filter((c) => !c.ok && !c.finding), findings = res.checks.filter((c) => !c.ok && c.finding);
+    rows.push({ check: `Simulator scenario ${sc.id} (${plant.meta.title})`, status: failed.length ? "fail" : findings.length ? "warn" : "pass", detail: [...failed, ...findings].map((c) => c.text).join("; ") || sc.title });
+  }
+  return rows;
+}
+
+tool("ccw_change_report", "Draft a Management of Change (MOC) record for a project change: compares two project states (ccw_diff), then writes a printable Markdown record with 1 description (what changed, from the diff), 2 reason (your text + related logbook diagnoses/incidents), 3 scope and impact (every tag in the changed logic and where else it is read/written, PanelView objects showing it), 4 risk review (automatic flags for the reviewer - outputs written, safety/interlock names, I/O, setpoints/timers, retain, types, removed items, scan order, HMI, controller settings - plus blank review questions and hazard table), 5 implementation (rollback backup, logbook edits, build/download checklist), 6 verification (checks ccw-mcp actually ran on the changed project: offline lint, simulator scenarios, optionally CCW's real build; plus witnessed field-test steps to fill in), 7 documents to update, 8 approvals and 9 close-out (blank, for people to sign), Appendix A the full diff. Risk assessment and approval stay human: the record is marked DRAFT. Does not modify the project. Default: newest backup -> current project.", {
+  ...solutionArg,
+  from: sideArg('"latest"'),
+  to: sideArg('"current"'),
+  title: z.string().optional().describe("Short change title"),
+  reason: z.string().optional().describe("Why the change is needed (fault, incident, improvement, request) - goes into section 2"),
+  id: z.string().optional().describe("Plant MOC number, if one was issued"),
+  requestedBy: z.string().optional(), preparedBy: z.string().optional(),
+  changeType: z.enum(["permanent", "temporary"]).optional().describe("Default permanent"),
+  revertBy: z.string().optional().describe("Temporary change: date it must be reverted"),
+  lint: z.boolean().optional().describe("Run the offline linter on the changed project as evidence (default true)"),
+  scenarios: z.boolean().optional().describe("Run the simulator's commissioning scenarios on the changed project as evidence (default true)"),
+  build: z.boolean().optional().describe("Also compile with CCW's real compiler (ccw_build on a copy, ~25 s, Windows + CCW; default false)"),
+  includeHmi: z.boolean().optional().describe("List the PanelView objects that show the affected tags (cached PanelView read via the bridge; default false)"),
+  out: z.string().optional().describe("Output .md path or folder. Default: <solution folder>/<SolutionName>_MOC_<date>[_<id>].md"),
+}, async (a) => {
+  const c = ctx(a.solution);
+  const { from, to, diff, toSnap } = diffSides(a);
+  const warnings = [];
+  const evidence = [];
+  if (diff.identical) warnings.push("the two project states are identical - nothing to report");
+  if (a.lint !== false) {
+    try {
+      const r = lintProject(lintEnv(ctx(to.path)));
+      // compare with the state before the change: which errors did this change introduce?
+      let before = null;
+      try { before = lintProject(lintEnv(ctx(from.path))); } catch { /* old state unreadable: report absolute numbers only */ }
+      const key = (i) => `${String(i.pou ?? "").toLowerCase()}|${i.rule}|${i.msg}`;
+      const old = new Set((before?.issues ?? []).filter((i) => i.level === "error").map(key));
+      const errs = r.issues.filter((i) => i.level === "error");
+      const added = before ? errs.filter((i) => !old.has(key(i))) : errs;
+      const fixed = before ? before.errors - (errs.length - added.length) : 0;
+      const show = (list) => list.slice(0, 3).map((i) => `${i.pou ?? ""}${i.line ? `:${i.line}` : ""} ${i.msg}`).join("; ");
+      const detail = before
+        ? `${r.errors} error(s), ${r.warnings} warning(s) - ${added.length} new with this change${fixed > 0 ? `, ${fixed} fixed` : ""}, ${errs.length - added.length} already there before${added.length ? `. New: ${show(added)}` : errs.length ? `. Existing: ${show(errs)}` : ""}`
+        : `${r.errors} error(s), ${r.warnings} warning(s)${errs.length ? `: ${show(errs)}` : ""}`;
+      evidence.push({ check: "Offline lint (CCW build rules, exact ST typing)", status: r.errors ? "fail" : r.warnings ? "warn" : "pass", detail });
+      if (before && !added.length && errs.length) warnings.push(`the project has ${errs.length} lint error(s) that predate this change (CCW's build would fail) - ccw_lint lists them`);
+    } catch (e) { evidence.push({ check: "Offline lint", status: "not run", detail: e.message }); }
+  }
+  if (a.scenarios !== false) {
+    try { evidence.push(...(await scenarioEvidence(to.path))); } catch (e) { evidence.push({ check: "Simulator scenarios", status: "not run", detail: e.message }); }
+  }
+  if (a.build) {
+    try {
+      const res = await ccwBuild(to.path, { attach: to.backup ? "never" : "auto" });
+      const p = parseBuildOutput(res.output);
+      const okBuild = p.succeeded ?? res.failedProjects === 0;
+      evidence.push({ check: "CCW build (real compiler)", status: okBuild ? (p.warnings ? "warn" : "pass") : "fail", detail: `${p.errors ?? 0} error(s), ${p.warnings ?? 0} warning(s)${okBuild ? "" : `: ${p.messages.slice(0, 3).map((m) => `${m.pou ?? ""}(${m.line ?? ""}) ${m.msg}`).join("; ")}`}` });
+    } catch (e) { evidence.push({ check: "CCW build", status: "not run", detail: e.message }); }
+  } else evidence.push({ check: "CCW build (real compiler)", status: "not run", detail: "Build in CCW before download (or rerun with build:true)" });
+
+  let hmiUsage = [];
+  if (a.includeHmi && c.sol.projects.some((p) => p.kind === "hmi")) {
+    try {
+      const hmi = summarizeHmi((await hmiDump(c.sol.path)).Data);
+      for (const t of hmi.tags.filter((x) => x.address)) {
+        for (const o of hmiIndicators(hmi, [t.address.split(/[.[]/)[0]])) if (!hmiUsage.some((h) => h.plcTag === t.address && h.object === o.object)) hmiUsage.push({ plcTag: t.address.split(/[.[]/)[0], screen: o.screen, object: o.object });
+      }
+      if (to.backup) warnings.push("PanelView objects are from the current HMI project, not from the backup on the 'to' side");
+    } catch (e) { warnings.push(`PanelView not included: ${e.message}`); }
+  }
+
+  // logbook: entries made between the two states, plus diagnoses/incidents about the changed tags
+  let logEntries = [];
+  const vault = path.join(c.sol.dir, `${c.sol.name}_Vault`);
+  if (fs.existsSync(vault)) {
+    const t0 = from.takenAt ? new Date(from.takenAt).getTime() - 60_000 : -Infinity;
+    const t1 = to.takenAt ? new Date(to.takenAt).getTime() + 60_000 : Infinity;
+    const { read, written } = namesInChanges(diff);
+    const touched = new Set([...read, ...written, ...diff.pous.map((p) => p.name), ...diff.globals.changed.map((g) => g.name), ...diff.io.changed.map((g) => g.name)].map((n) => n.toLowerCase()));
+    logEntries = listEntries(vault).filter((e) => {
+      const t = new Date(e.date).getTime(); // log dates are local time
+      if (t >= t0 && t <= t1) return true;
+      return ["diagnosis", "incident"].includes(e.kind) && e.related.some((r) => touched.has(String(r).toLowerCase())) && (e.status === "open" || t >= t0);
+    }).reverse();
+  } else warnings.push("no vault/logbook - section 2 has only the reason you gave (ccw_export_vault creates one; edits are logged from then on)");
+
+  const report = buildChangeReport({
+    diff, toSnap, logEntries, evidence,
+    meta: { id: a.id, title: a.title, reason: a.reason, requestedBy: a.requestedBy, preparedBy: a.preparedBy, changeType: a.changeType ?? "permanent", revertBy: a.revertBy, solution: { name: c.sol.name, path: c.sol.path }, controller: { catalog: c.db.configuration, ip: defaultIp(c) }, hmiUsage },
+  });
+  const stamp = new Date().toISOString().slice(0, 10);
+  let file = path.resolve(a.out ?? c.sol.dir);
+  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, `${c.sol.name}_MOC_${stamp}${a.id ? `_${String(a.id).replace(/[^\w-]+/g, "_")}` : ""}.md`);
+  else if (!/\.md$/i.test(file)) file += ".md";
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, changeReportToMarkdown(report), "utf8");
+  return {
+    file, from: from.label, to: to.label, identical: diff.identical, summary: diff.summary,
+    whatChanged: report.what, flags: report.flags.map((f) => `${f.area}: ${f.text}${f.items.length ? ` (${f.items.slice(0, 6).join(", ")}${f.items.length > 6 ? " ..." : ""})` : ""}`),
+    evidence: report.evidence, logEntries: logEntries.map((e) => e.page), warnings,
+    note: "DRAFT: fill in sections 2 (if empty), 4 (review questions, hazards), the field tests and approvals, then sign. Contains logic and tag names - git ignores *_MOC_*.md.",
+  };
+});
 
 // ---------- CCW application ----------
 tool("ccw_ccw_status", "Is CCW (or the Micro800 simulator) running, and is this solution currently locked by CCW?", solutionArg, (a) => {

@@ -43,3 +43,6 @@ staging_export/
 # --- Generated I/O checkout sheets (contain the I/O map and tag names) ---
 *_IO_Checkout.csv
 *_IO_Checkout.md
+
+# --- Generated Management of Change drafts (contain logic and tag names) ---
+*_MOC_*.md
