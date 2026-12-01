@@ -157,6 +157,7 @@ Run `ccw_help` for the live list.
 | `ccw_get_variable` | one variable (or I/O alias) plus every usage |
 | `ccw_cross_reference` | every rung/line that reads or writes a name |
 | `ccw_io_map` | `%IX/%QX/%IW/%QW` points with alias and comment |
+| `ccw_export_io_checkout` | commissioning checklist (CSV + Markdown): terminal → address → PLC tag → HMI objects, test step, sign-off columns |
 | `ccw_list_data_types` | user arrays/structures (optionally library types) |
 | `ccw_block_info` | parameters of TON, SCALER, user FBs…; no name lists library blocks |
 | `ccw_logical_values` | values captured at the last upload (not live) |
@@ -238,6 +239,12 @@ every POU (ST and ladder) into a virtual Micro850 that scans every 10 ms, and co
 by physical I/O point. The browser UI shows the process live, acts as the operator panel, injects faults, forces
 I/O and runs commissioning scenarios. It does not replace a CCW Build.
 
+Any project runs out of the box on the **generic plant**: the simulator lists the project's I/O points,
+`VAR_Alm_*`/`VAR_Wrn_*` alarms and `CFG_*` setpoints, runs the program, and you drive the inputs by forcing them.
+To simulate a real machine (process drawing, faults, full-cycle and fault scenarios with mutation tests), write a
+plant model for it: see [Writing a plant model](docs/plant-models.md) and the tested example
+`ccw-mcp/sim/plants/_example_tank.mjs`.
+
 The **PanelView** panel shows the project's real HMI screens, live: press the actual buttons, type setpoints on
 the keypad (min/max enforced), follow Goto buttons, watch indicators, bar graphs and the alarm banner/list react to
 the virtual PLC. Values go through the HMI tag database (external tag Address -> PLC variable, memory tags local).
@@ -250,12 +257,10 @@ cd ccw-mcp
 npm run sim -- C:\path\to\Solution.ccwsln          # opens http://localhost:5180
 npm run sim:run -- C:\path\to\Solution.ccwsln      # headless scenarios + PanelView check, exit code 1 on failure
 npm run sim:run -- C:\path\to\Solution.ccwsln --panel   # only the PanelView check
-npm run sim:run -- C:\path\to\Solution.ccwsln --list    # the 20 scenarios
-npm run test:scenarios -- C:\path\to\Solution.ccwsln     # each fault scenario must also fail on a mutated program
+npm run sim:run -- C:\path\to\Solution.ccwsln --list    # the scenarios for this project's plant
+npm run test:scenarios -- C:\path\to\Solution.ccwsln     # scenarios pass, and each plant mutant makes its scenario fail
 npm run sim:export -- C:\path\to\Solution.ccwsln   # one shareable HTML file incl. the PanelView screens
 ```
-
-There is one plant model so far: the Sanitizer and Centrifuge panel (`sim/plants/sanitizer_centrifuge.mjs`).
 
 ## Architecture
 

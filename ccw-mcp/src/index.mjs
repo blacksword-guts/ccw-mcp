@@ -20,6 +20,7 @@ import { listSummaries, setSummaries } from "./summaries.mjs";
 import { buildSite } from "./docsite.mjs";
 import { deployRailway, loadDocsConfig, saveDocsConfig, newDocsPassword } from "./deploy.mjs";
 import { summarizeHmi, unknownScreenTags, toApplySpec, checkWriteSpec } from "./hmi.mjs";
+import { buildCheckout, toCsv, toMarkdown, parseTerminalsCsv } from "./checkout.mjs";
 
 const CCW_DIR = process.env.CCW_INSTALL_DIR || "C:\\Program Files (x86)\\Rockwell Automation\\CCW";
 
@@ -193,6 +194,7 @@ PROJECT (offline, fast - reads files directly)
   ccw_get_variable       one variable + every place it is used
   ccw_cross_reference    where a variable/alias is read or written across all POUs
   ccw_io_map             physical I/O points (%IX/%QX/%IW/%QW) with aliases and comments
+  ccw_export_io_checkout I/O checkout sheet (CSV/Markdown): terminal -> address -> PLC tag -> HMI object + test step + sign-off
   ccw_list_data_types    user arrays/structures (and optionally library types)
   ccw_block_info         signature of a library or user function block (e.g. TON, SCALER)
   ccw_logical_values     last-uploaded variable values (LogicalValues.csv)
@@ -342,7 +344,48 @@ tool("ccw_io_map", "Physical I/O map: embedded, plug-in and expansion channels w
   return io.map(({ name, alias, type, direction, wiring, ioDevice, ioSlot, comment }) => ({ name, alias, type, direction, address: wiring, device: ioDevice, slot: ioSlot, comment }));
 });
 
-tool("ccw_list_data_types", "User-defined (and optionally library) data types: arrays, structures, derived types.", { ...solutionArg, includeLibrary: z.boolean().optional() }, (a) => {
+tool("ccw_export_io_checkout", "Electrical I/O checkout sheet for commissioning: one row per physical I/O point with its terminal (embedded I-00/O-00, plug-in/expansion 'P2 CH0'/'X1 CH0' unless overridden from the wiring diagram), IEC address, the PLC tag it is mapped to (I/O alias, or the ST/LD copy line in the I/O mapping program), description, the PanelView objects that show/write that tag, a test action + expected result, and blank Result/Initials/Date columns. Writes CSV (opens in Excel) and/or printable Markdown. Offline except the HMI part (cached PanelView read through the bridge; skipped with a warning if unavailable). Does not modify the project.", {
+  ...solutionArg,
+  out: z.string().optional().describe("Output path without extension (or a folder). Default: <solution folder>/<SolutionName>_IO_Checkout"),
+  format: z.enum(["csv", "md", "both"]).optional().describe("Default both"),
+  includeHmi: z.boolean().optional().describe("Add HMI indicators (default true; uses the cached PanelView read)"),
+  refreshHmi: z.boolean().optional().describe("Re-read the PanelView app instead of using the cache"),
+  includeSpares: z.boolean().optional().describe("Also list unused/spare points (default false)"),
+  terminals: z.record(z.string(), z.union([z.string(), z.object({ terminal: z.string().optional(), wire: z.string().optional(), device: z.string().optional() })])).optional()
+    .describe("Terminal overrides keyed by I/O point, alias or address: {\"_IO_EM_DI_00\": \"X1:12\"} or {\"%IX0.1.0\": {terminal, wire, device}}"),
+  terminalsFile: z.string().optional().describe("Wiring-list CSV with a header: point|address|name, terminal[, wire][, device] (merged under `terminals`)"),
+}, async (a) => {
+  const c = ctx(a.solution);
+  const warnings = [];
+  let hmi = null;
+  if (a.includeHmi !== false && c.sol.projects.some((p) => p.kind === "hmi")) {
+    try { hmi = summarizeHmi((await hmiDump(c.sol.path, { refresh: !!a.refreshHmi })).Data); }
+    catch (e) { warnings.push(`HMI not included: ${e.message}`); }
+  }
+  const terminals = { ...(a.terminalsFile ? parseTerminalsCsv(fs.readFileSync(path.resolve(a.terminalsFile), "utf8")) : {}), ...(a.terminals ?? {}) };
+  const pous = c.db.pous.map((p) => { const f = findPouFile(c.resDir, p.name, ".stf"); return { name: p.name, parsed: f ? parseStf(fs.readFileSync(f, "latin1")) : null }; });
+  const sheet = buildCheckout({
+    solution: { name: c.sol.name, path: c.sol.path }, controller: { catalog: c.db.configuration, ip: defaultIp(c) },
+    ioPoints: c.db.variables.filter((v) => v.kind === "io"), globals: c.db.variables.filter((v) => v.scope === "global" && v.kind !== "io"),
+    pous, hmi, terminals, includeSpares: !!a.includeSpares,
+  });
+  sheet.warnings.unshift(...warnings);
+  let base = path.resolve(a.out ?? path.join(c.sol.dir, `${c.sol.name}_IO_Checkout`));
+  if (fs.existsSync(base) && fs.statSync(base).isDirectory()) base = path.join(base, `${c.sol.name}_IO_Checkout`);
+  base = base.replace(/\.(csv|md)$/i, "");
+  fs.mkdirSync(path.dirname(base), { recursive: true });
+  const files = [];
+  const fmt = a.format ?? "both";
+  if (fmt !== "md") { fs.writeFileSync(`${base}.csv`, toCsv(sheet)); files.push(`${base}.csv`); }
+  if (fmt !== "csv") { fs.writeFileSync(`${base}.md`, toMarkdown(sheet)); files.push(`${base}.md`); }
+  return {
+    files, summary: sheet.summary, hmiIncluded: sheet.hmiIncluded, warnings: sheet.warnings,
+    preview: sheet.rows.slice(0, 8).map((r) => ({ terminal: r.terminal, address: r.address, point: r.point, tag: r.tag, hmi: r.hmi.map((h) => `${h.screen}: ${h.object}`) })),
+    note: "Contains the project's I/O map and tag names - keep it with the commissioning records; git ignores *_IO_Checkout.*",
+  };
+});
+
+tool("ccw_list_data_types","User-defined (and optionally library) data types: arrays, structures, derived types.", { ...solutionArg, includeLibrary: z.boolean().optional() }, (a) => {
   const t = ctx(a.solution).db.dataTypes;
   return a.includeLibrary ? t : t.filter((x) => x.user);
 });

@@ -3,6 +3,23 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- `ccw_export_io_checkout`: electrical I/O checkout sheet for commissioning (CSV + printable Markdown). One row per
+  wired I/O point: terminal (embedded `I-00`/`O-00`, plug-in/expansion module + channel, or the labels from a
+  wiring-list CSV / `terminals` overrides), wire, IEC address, the PLC tag it is mapped to (I/O alias or the ST/LD
+  copy line in the I/O program; analog inputs also show the scaled tag), description, the PanelView objects that
+  show or write that tag, a test action with the expected result, and blank Result/Initials/Date columns.
+  Spares and module status words are left out unless `includeSpares`. Output files are git-ignored.
+### Changed
+- Virtual staging works for any project: without a matching plant model it uses the new **generic plant**
+  (`sim/plants/generic.mjs`), which reads the I/O points, `VAR_Alm_*`/`VAR_Wrn_*` alarms and `CFG_*` setpoints from
+  the project and leaves inputs to forcing. Two common scenarios run for every project (`program-check`,
+  `runs-clean`); machine scenarios, mutants, the process drawing, panel buttons and plant settings now come from
+  the plant module (`scenarios`, `mutants`, `drawing`, `meta.buttons`, `config`, `assumptions`), and the UI
+  hides what a plant doesn't provide. `sim:export` bundles every plant in `sim/plants/`.
+- `SECURITY.md`: vulnerabilities are reported through GitHub private vulnerability reporting, not public issues.
+### Removed
+- The Sanitizer and Centrifuge plant model and its 20 machine-specific scenarios and mutants.
 ### Security
 - `ccw_generate_documentation` no longer publishes by default: it builds the site locally unless called with
   `deploy:true`. A deployed site always requires HTTP Basic auth - a password is generated on the first deploy,
@@ -12,6 +29,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   public. Pages also send `x-robots-tag: noindex` and `cache-control: private` when protected. Sites deployed
   with an earlier version are still public until you redeploy (or delete the Railway service).
 ### Added
+- [Writing a plant model](docs/plant-models.md) and a tested template plant (`sim/plants/_example_tank.mjs`,
+  `test/plants.test.mjs`).
 - Compile & verify loop. `ccw_build` compiles the Micro800 project with CCW's real compiler without anyone
   pressing Build: the bridge (`build`) starts CCW minimized on a throwaway controller-only copy (or attaches to a
   CCW that has the solution open), calls `BuildProject` through CCW.Shell's Visual Studio automation object and

@@ -39,7 +39,7 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; margin: 
 @media (max-width: 1100px) { .grid { grid-template-columns: minmax(0, 1fr); } }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
 .process { padding: 6px; }
-#proc { width: 100%; height: auto; display: block; }
+#procPanel svg { width: 100%; height: auto; display: block; }
 .side { display: flex; flex-direction: column; gap: 12px; }
 .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
 .row.wrap { flex-wrap: wrap; }
@@ -105,12 +105,12 @@ tr.forced td { background: #fff4d6; }
 #checkBox .plantcfg input { width: 80px; text-align: right; }
 
 /* --- SVG process graphic --- */
-#proc text { font-size: 13px; fill: var(--ink); }
-#proc .lbl { fill: var(--muted); font-size: 12px; }
-#proc .c { text-anchor: middle; }
-#proc .tag { font-size: 11px; font-weight: 700; fill: #3b4048; text-anchor: middle; }
-#proc .s { font-size: 11px; }
-#proc .mono { font-family: var(--mono); }
+#procPanel svg text { font-size: 13px; fill: var(--ink); }
+#procPanel svg .lbl { fill: var(--muted); font-size: 12px; }
+#procPanel svg .c { text-anchor: middle; }
+#procPanel svg .tag { font-size: 11px; font-weight: 700; fill: #3b4048; text-anchor: middle; }
+#procPanel svg .s { font-size: 11px; }
+#procPanel svg .mono { font-family: var(--mono); }
 .pipe { fill: none; stroke: var(--pipe); stroke-width: 6; stroke-linecap: round; }
 .pipe.flow { stroke: var(--water); stroke-dasharray: 10 8; animation: flow .6s linear infinite; }
 @keyframes flow { to { stroke-dashoffset: -18; } }
