@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { frontmatter, writePage } from "./vault.mjs";
 
-export const LOG_KINDS = ["diagnosis", "change", "commissioning", "maintenance", "incident", "note"];
+export const LOG_KINDS = ["diagnosis", "change", "commissioning", "maintenance", "incident", "note", "plc-write"];
 
 const safe = (s) => String(s).replace(/[\\/:*?"<>|#^[\]]/g, "_").replace(/\s+/g, " ").trim().slice(0, 80);
 

@@ -26,8 +26,13 @@ Connection timeout: usually wrong subnet. Check the controller IP with `ccw_solu
 
 ## Safety rules (non-negotiable)
 - Writing changes a running machine (VFDs, burner, dampers in this project). Before `ccw_plc_write`, state the
-  tag, current value, new value and the physical effect, and get an explicit yes from the user. Pass
-  `confirm: true` only then, one approval per write.
+  tag, current value, new value and the physical effect, and get an explicit yes from the user, one approval
+  per write. Pass that as `reason`.
+- `ccw_plc_write` is only registered when the user set `CCW_PLC_WRITE` in their MCP client's config (never
+  `.env`). In gated mode only allowlisted tags/value ranges on the pinned controller go through; a refusal is
+  final - report it, don't probe other tags or values. Every attempt is logged to
+  `%LOCALAPPDATA%\ccw-mcp\plc-writes.jsonl`. If the result says the value did not hold, the program overwrites
+  the tag every scan - don't write it again.
 - Never write safety-related tags (E-stop, safety relay status, burner permissives) - safety is hardwired in
   this design and must stay that way.
 - Prefer HMI/`VAR_HMI_*` command tags over overwriting outputs; outputs are rewritten every scan anyway.

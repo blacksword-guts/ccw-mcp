@@ -4,6 +4,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 ### Added
+- Optional `ccw-mcp/.env` (git-ignored, template `.env.example`) for local settings such as `CCW_SOLUTION` and
+  `CCW_BRIDGE_*`; real environment variables take priority. Live-write settings are never read from it.
+- Live write log: every `ccw_plc_write` attempt - written, failed, refused or not approved - is appended to
+  `%LOCALAPPDATA%\ccw-mcp\plc-writes.jsonl` (a line before the write and one after; no log, no write) and
+  recorded as a `plc-write` logbook entry when the vault exists. The result reports `holds: false` when the
+  value read back differs (the program overwrote it). `ccw_change_report` lists the live writes in the change
+  window and flags them.
 - `ccw_diff`: compare two states of a project offline - the current project, any ccw-mcp backup (`latest`,
   `latest~N`, a name or prefix, or "the state before the first change since <date>") or a copy. LD rungs are
   aligned and shown before/after with the contacts, coils and blocks that were removed and added; ST changes as
@@ -33,6 +40,16 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ### Removed
 - The Sanitizer and Centrifuge plant model and its 20 machine-specific scenarios and mutants.
 ### Security
+- **Breaking:** live PLC writes are off by default and `ccw_plc_write` is no longer registered unless the user
+  enables it with `CCW_PLC_WRITE` in the MCP client's own config (never `.env`, which the agent can edit).
+  `CCW_PLC_WRITE=1` = gated: only tags and value ranges in `CCW_PLC_WRITE_TAGS` / a `CCW_PLC_WRITE_POLICY` JSON
+  file, only on the pinned controller (`CCW_PLC_WRITE_IP`, default the project's IP; optional
+  `CCW_PLC_WRITE_SERIAL`), and an approval dialog for the user where the client supports MCP elicitation.
+  `CCW_PLC_WRITE=unrestricted` skips the allowlist for users who accept the risk; it is still logged. Any
+  configuration error turns writes off. The `confirm` argument (set by the agent itself, so no real check) is
+  replaced by a required `reason`.
+- `.claude/settings.json` keeps `ccw_plc_write` on "ask" in Claude Code; the README tells users never to
+  auto-approve it.
 - `ccw_generate_documentation` no longer publishes by default: it builds the site locally unless called with
   `deploy:true`. A deployed site always requires HTTP Basic auth - a password is generated on the first deploy,
   set as Railway variables `DOCS_USER`/`DOCS_PASSWORD`, remembered in `<vault>/.ccw-mcp/docs.json` and returned as
