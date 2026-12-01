@@ -15,6 +15,7 @@ Run `ccw_help` for the live list.
 |---|---|---|---|
 | Offline file readers | `ccw_solution_info`, `ccw_list_pous`, `ccw_read_pou`, `ccw_list_variables`, `ccw_get_variable`, `ccw_cross_reference`, `ccw_io_map`, `ccw_export_io_checkout`, `ccw_list_data_types`, `ccw_block_info`, `ccw_logical_values`, `ccw_datalog_config` | ms | nothing (works while CCW is open) |
 | Automation Interface bridge | `ccw_get_config`, `ccw_set_config`, `ccw_create_variable`, `ccw_create_variables` (bulk - use it for more than two), `ccw_delete_variable`, `ccw_create_data_type`, `ccw_create_define`, `ccw_export_pou`, `ccw_write_pou`, `ccw_import_pou`, `ccw_delete_pou`, `ccw_hmi_info`, `ccw_hmi_write` | ~1-2 s per call once warm (first call after server start up to ~45 s); HMI reads cached | CCW installed; solution **closed** in CCW |
+| Change review | `ccw_diff`, `ccw_change_report` | < 1 s (plus scenarios / optional build) | nothing; compares backups / copies offline |
 | Compile & verify | `ccw_lint` (offline, < 1 s, every error at once), `ccw_build` (CCW's real compiler via the GUI, ~25 s, first error per POU) | see column | CCW installed for `ccw_build`; the real project is never opened (copy) unless it is already open in CCW |
 | Live controller (EtherNet/IP) | `ccw_plc_discover`, `ccw_plc_identity`, `ccw_plc_list_tags`, `ccw_plc_read`, `ccw_plc_write` | ms | PLC reachable on TCP 44818 |
 
@@ -40,6 +41,13 @@ Run `ccw_help` for the live list.
 (use `ANY_TO_DINT(...)` etc.), REAL literals need a decimal point (`1.0`), LIMIT/MIN/MAX/SEL take DINT only
 (clamp REALs with IF), ABS/TRUNC take REAL, names max 128 chars and never a library block name (BLINK, TON ...).
 Every bridge write makes a backup first (see `ccw_list_backups`).
+
+**Review a change / write the MOC:** `ccw_diff` (default: newest backup -> current project; `from: "2026-11-30"`
+= the project as it was before the first change that day) shows rungs before/after, ST hunks, tag/I/O/type
+changes. After finishing a change for a running machine, offer `ccw_change_report {from, title, reason}`: it
+writes `<Solution>_MOC_<date>.md` with the diff, logbook context, impact, risk flags, evidence (lint, simulator
+scenarios; `build:true` adds CCW's compiler) and blank approval tables. Present the flags as pointers for the
+reviewer - never as a risk assessment or an approval.
 
 **Controller settings:** `ccw_get_config {section}` then `ccw_set_config {section, values}` with the
 exact property names returned (e.g. `tcpip` -> `IpAddress`, `EnableDHCP`). Changes are to the project; the

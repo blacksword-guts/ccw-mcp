@@ -58,6 +58,11 @@ await call("ccw_datalog_config", {}, 300);
 await call("ccw_ccw_status");
 await call("ccw_lint", {}, 400);
 await call("ccw_list_backups", {}, 200);
+if (JSON.parse(await call("ccw_list_backups", {}, 0)).length) {
+  await call("ccw_diff", { format: "summary" }, 300);
+  const mocDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccw-smoke-moc-"));
+  await call("ccw_change_report", { out: mocDir, title: "Smoke test", reason: "Smoke test", scenarios: false }, 300);
+} else console.log("skip ccw_diff / ccw_change_report (no backups of this solution yet)");
 await call("ccw_plc_discover", { timeoutMs: 1500 }, 300);
 const vaultDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccw-smoke-vault-"));
 await call("ccw_export_vault", { dir: vaultDir }, 300);

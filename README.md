@@ -182,6 +182,15 @@ Run `ccw_help` for the live list.
 </details>
 
 <details>
+<summary><b>Change review — diff and Management of Change (offline)</b></summary>
+
+| Tool | Description |
+|---|---|
+| `ccw_diff` | compare two project states (`current`, `latest`/`latest~N` backup, a backup name, a date, or any copy): POUs with LD rungs before/after (aligned rung by rung, contacts/coils/blocks removed and added) and ST line hunks, POU locals, global variables, I/O aliases/comments, data types, defines, scan order, controller settings files, and whether the PanelView app changed |
+| `ccw_change_report` | Management of Change (MOC) draft as printable Markdown: what changed (from the diff), why (your reason + related logbook entries), impact (every tag in the changed logic and where else it is used), automatic risk flags for the reviewer (outputs, safety/interlock names, I/O, setpoints, retain, types, removed items, scan order, HMI), evidence ccw-mcp actually ran (lint, simulator scenarios, optional CCW build), field-test steps, documents to update, rollback backup, and blank approval/close-out tables. Marked DRAFT; git-ignored |
+</details>
+
+<details>
 <summary><b>Documentation — Obsidian vault</b></summary>
 
 | Tool | Description |

@@ -4,6 +4,18 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 ### Added
+- `ccw_diff`: compare two states of a project offline - the current project, any ccw-mcp backup (`latest`,
+  `latest~N`, a name or prefix, or "the state before the first change since <date>") or a copy. LD rungs are
+  aligned and shown before/after with the contacts, coils and blocks that were removed and added; ST changes as
+  line hunks; plus POU locals, global variables, I/O aliases/comments, data types, defines, program scan order,
+  controller settings files and whether the PanelView application changed. Markdown, full JSON or counts.
+- `ccw_change_report`: drafts a Management of Change (MOC) record as printable Markdown - description from the
+  diff, reason (your text plus related logbook entries), impact (every tag in the changed logic and where else it
+  is read or written), automatic risk flags for the reviewer (physical outputs written, safety/interlock names,
+  I/O, setpoints and timers, retain, types, removed items, scan order, HMI, controller settings), evidence
+  ccw-mcp ran on the changed project (offline lint, simulator scenarios, optionally CCW's real build), field-test
+  steps, documents to update, the rollback backup and blank review, approval and close-out tables. Marked DRAFT;
+  output is git-ignored.
 - `ccw_export_io_checkout`: electrical I/O checkout sheet for commissioning (CSV + printable Markdown). One row per
   wired I/O point: terminal (embedded `I-00`/`O-00`, plug-in/expansion module + channel, or the labels from a
   wiring-list CSV / `terminals` overrides), wire, IEC address, the PLC tag it is mapped to (I/O alias or the ST/LD
