@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "ask": ["mcp__ccw__ccw_plc_write"]
+  }
+}

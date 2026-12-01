@@ -44,7 +44,7 @@ The first [MCP](https://modelcontextprotocol.io) server for Rockwell **Connected
 | **Virtual staging** | Runs your ST and ladder on a virtual Micro850 (10 ms scans) against a plant model, with your real PanelView screens live on top: fault injection, forcing, trends, scripted commissioning tests. |
 | **Documentation that writes itself** | An Obsidian vault of every POU, tag and I/O point, AI summaries, and a static docs website you can deploy in one call. |
 | **Knowledge base + logbook** | Ingest manuals and specs, get answers cited to the page, and keep a linked record of diagnoses and changes. |
-| **Live controller** | Built-in EtherNet/IP client: discover, read and sample tags; writes need explicit confirmation. |
+| **Live controller** | Built-in EtherNet/IP client: discover, read and sample tags; writes are off unless you enable them, gated and logged. |
 
 <!-- GALLERY: add screenshots to docs/media/ and uncomment
 | Virtual staging | PanelView editor |
@@ -59,7 +59,7 @@ The first [MCP](https://modelcontextprotocol.io) server for Rockwell **Connected
 - **Offline by default.** Reading tools never touch the controller or your project files.
 - **Backups before every edit**, to `%LOCALAPPDATA%\ccw-mcp\backups`, plus an automatic logbook entry.
 - **Your real solution is never opened by the API.** Edits run on a staged copy (CCW's API rewrites PanelView files on open).
-- **Live writes require `confirm: true`**, and agents are told to get your approval for each exact tag and value.
+- **Live writes are off unless you turn them on** in your MCP client's config (never in `.env`): an allowlist of tags and value ranges on one pinned controller, an approval dialog where the client supports it, and a log of every attempt.
 
 More in [Safety](#safety) and [SECURITY.md](SECURITY.md).
 
@@ -76,7 +76,7 @@ More in [Safety](#safety) and [SECURITY.md](SECURITY.md).
 | **Documentation** | generate an [Obsidian](https://obsidian.md) vault: every POU, tag, I/O point and HMI tag as a linked page, with your own notes kept across regenerations; AI summaries; static docs website (local, or Railway behind a login) | builds Markdown from the readers above | ~1 s (~25 s with HMI) |
 | **Knowledge base** | ingest PDF manuals, specs, sign-off sheets and notes into the vault; ask questions and get answers cited to the exact page (`[[Manual#Page 212]]`) | PDF text extraction (pdf.js) + local BM25 search; documents that mention project tags link to them | ~0.5 s for a 65-page PDF |
 | **Logbook** | record diagnoses, changes, commissioning steps and maintenance as notes linked to the tags/POUs involved; every edit made through the server is logged automatically | Markdown notes in `Log/`, back-linked from every related page | instant |
-| **Live controller** | discover devices, controller identity, list/read global tags (with sampling), write a tag (explicit confirmation required) | built-in EtherNet/IP + CIP client | milliseconds |
+| **Live controller** | discover devices, controller identity, list/read global tags (with sampling), write a tag (off unless you enable it; allowlist + log) | built-in EtherNet/IP + CIP client | milliseconds |
 
 Not possible through CCW's API: **download/upload, going online, forcing** (building is done by driving the CCW GUI - `ccw_build`). `ccw_open_in_ccw`
 launches CCW on the solution for those steps.
@@ -139,7 +139,55 @@ while CCW boots in the background; if your client cuts it off, raise its tool ti
 |---|---|---|
 | `CCW_SOLUTION` | the single `.ccwsln` in the working directory or next to `ccw-mcp/` | default solution for every tool (each tool also takes a `solution` argument) |
 | `CCW_INSTALL_DIR` | `C:\Program Files (x86)\Rockwell Automation\CCW` | CCW install location |
-| `CCW_MCP_DATA_DIR` | `%LOCALAPPDATA%\ccw-mcp` | backups, staged solutions, scratch files |
+| `CCW_MCP_DATA_DIR` | `%LOCALAPPDATA%\ccw-mcp` | backups, staged solutions, scratch files, the live write log |
+| `CCW_MCP_ENV_FILE` | `ccw-mcp/.env` | `.env` file to load (empty = none) |
+
+### `.env` (local convenience settings)
+
+Copy `ccw-mcp/.env.example` to `ccw-mcp/.env` for settings like `CCW_SOLUTION` or `CCW_BRIDGE_*`. Real
+environment variables take priority, and `.env` is git-ignored. **Live-write settings (`CCW_PLC_WRITE*`) are
+ignored in `.env`:** the AI agent works in this folder and could otherwise switch on its own write access with
+a one-line edit.
+
+### Live PLC writes
+
+Off by default: `ccw_plc_write` isn't even offered to the agent. Turn it on in **your MCP client's own config**,
+outside the project folder:
+
+| Variable | Purpose |
+|---|---|
+| `CCW_PLC_WRITE` | unset / `0` = off; `1` = gated (the settings below); `unrestricted` = any tag, any value, any controller (still logged) |
+| `CCW_PLC_WRITE_TAGS` | gated allowlist, e.g. `CFG_Temp_Setpoint:0..90,VAR_Reset_Alarms:true,Mode:1\|2,CFG_*` (`min..max` range, `a\|b` allowed values, `*` wildcard; a bare name allows any value) |
+| `CCW_PLC_WRITE_IP` | the only controller writes may go to (default: the project's controller IP) |
+| `CCW_PLC_WRITE_SERIAL` | also require this controller serial number (as `ccw_plc_identity` reports it) |
+| `CCW_PLC_WRITE_POLICY` | path to a JSON policy file for longer lists: `{"ip": "...", "serial": "...", "tags": {"Name": {"min": 0, "max": 90}, "Other": {"values": [true]}, "Any": {}}}`; `CCW_PLC_WRITE_TAGS` entries override it |
+
+Claude Code: a local-scope server entry is stored in your user profile (never committed) and takes priority
+over the shared `.mcp.json` entry:
+
+```powershell
+claude mcp add ccw --scope local -e CCW_PLC_WRITE=1 -e CCW_PLC_WRITE_IP=192.168.1.10 -e "CCW_PLC_WRITE_TAGS=CFG_Temp_Setpoint:0..90,VAR_Reset_Alarms:true" -- node C:\path\to\ccw-mcp\src\index.mjs
+```
+
+Claude Desktop: the `env` block of the `ccw` entry in `%APPDATA%\Claude\claude_desktop_config.json`.
+
+What happens on a write:
+- Gated mode refuses tags outside the allowlist, values out of range, other controllers and a wrong serial.
+  A configuration mistake turns writes **off**; it never widens them. The server's startup line on stderr
+  says which mode is active.
+- In gated mode, if your client supports MCP elicitation, the server also asks **you** to approve each write
+  in a dialog. The AI can't answer it.
+- Every attempt (written, failed, refused, not approved) is appended to `%LOCALAPPDATA%\ccw-mcp\plc-writes.jsonl`
+  before and after the write, with a logbook entry when the vault exists. `ccw_change_report` lists the live
+  writes in the change window. A write whose value doesn't hold (the program overwrote it) is flagged.
+
+> [!WARNING]
+> **Never auto-approve `ccw_plc_write` in your AI client.** Keep it on "ask". This repo's
+> `.claude/settings.json` does that for Claude Code (`"permissions": {"ask": ["mcp__ccw__ccw_plc_write"]}`);
+> don't add the tool to an allow list. Config files on your PC can still be edited by an agent with
+> unrestricted shell access, so the allowlist limits what a write can do; your approval of each call is the
+> real check.
+
 
 ## Tools
 
@@ -228,13 +276,14 @@ Vault layout:
 | `ccw_plc_identity` | vendor, product, firmware, serial |
 | `ccw_plc_list_tags` | global variables exposed over CIP |
 | `ccw_plc_read` | read tags, optionally sampled at an interval |
-| `ccw_plc_write` | write a tag — requires `confirm: true` |
+| `ccw_plc_write` | write a tag — only offered when you enable live writes; allowlist, `reason` required, every attempt logged |
 </details>
 
 ## Safety
 
-- **Live writes move real equipment.** `ccw_plc_write` refuses without `confirm: true`; agents are instructed
-  to get explicit approval for each exact tag and value. See [SECURITY.md](SECURITY.md).
+- **Live writes move real equipment.** They are off unless you enable them in your MCP client's config, limited
+  to your allowlist, and every attempt is logged ([Live PLC writes](#live-plc-writes)). Never auto-approve
+  `ccw_plc_write` in your AI client. See [SECURITY.md](SECURITY.md).
 - **Project edits are backed up** to `%LOCALAPPDATA%\ccw-mcp\backups\<solution>\` before every change.
 - **Close the solution in CCW before editing.** The server checks CCW's lock and refuses otherwise.
 - The bridge never opens your real solution: controller edits use a staged controller-only solution, HMI

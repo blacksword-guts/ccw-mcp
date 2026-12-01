@@ -14,7 +14,7 @@ npm test
 - Never call `CcwBridge.exe` directly on a real solution that contains a PanelView project — go through
   `runBridge` in `src/bridge.mjs`, which stages a safe copy.
 - `bridge/CcwBridge.cs` is compiled by the .NET Framework `csc.exe`: **C# 5 only** (no `?.`, `$""`, `nameof`).
-- Live-controller writes must keep the `confirm: true` gate.
+- Live-controller writes stay off by default and only read their settings from the real environment, never `.env` (`src/config.mjs`); every attempt is logged before the write (`src/plclog.mjs`). `test/plcwrite.test.mjs` covers this.
 - Don't commit PLC/HMI project files, `CcwBridge.exe`, or `CcwBridge.exe.config` (a copy of Rockwell's file).
 
 ## Adding a tool

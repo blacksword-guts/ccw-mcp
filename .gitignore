@@ -28,6 +28,9 @@ Desktop.ini
 .idea/
 .vscode/
 
+# --- Local settings (.env: CCW_SOLUTION and other paths; ccw-mcp/.env.example is the template) ---
+.env
+
 # --- Local Claude Code settings ---
 .claude/settings.local.json
 

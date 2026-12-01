@@ -84,13 +84,18 @@ export function testSteps(diff, flags) {
 /**
  * The report model. diff = diffSnapshots(); toSnap = loadSnapshot() of the "to" side (for usage);
  * logEntries = logbook entries related to the change; evidence = [{check, status: pass|fail|not run, detail}];
- * meta = { id, title, reason, requestedBy, preparedBy, changeType, revertBy, solution, controller, hmiUsage }.
+ * meta = { id, title, reason, requestedBy, preparedBy, changeType, revertBy, solution, controller, hmiUsage };
+ * liveWrites = summarizeWrites() rows of the live PLC write log (src/plclog.mjs) in the change window.
  */
-export function buildChangeReport({ diff, toSnap, logEntries = [], evidence = [], meta = {}, generated = new Date().toISOString() }) {
+export function buildChangeReport({ diff, toSnap, logEntries = [], evidence = [], liveWrites = [], meta = {}, generated = new Date().toISOString() }) {
   const names = namesInChanges(diff);
   const defChanged = [...diff.globals.added, ...diff.globals.changed, ...diff.io.added, ...diff.io.changed].map((x) => x.name);
   const usage = toSnap ? usageOf(toSnap, [...names.read, ...names.written, ...defChanged]) : [];
   const flags = riskFlags(diff, { usage, names });
+  const written = liveWrites.filter((w) => w.outcome === "written" || w.outcome === "unfinished");
+  if (written.length) flags.push({ area: "live", text: "live values were written to the running controller in this period (not part of the project files - they are lost on the next download unless the logic or initial values match):", items: [...new Set(written.map((w) => w.tag))] });
+  const refused = liveWrites.filter((w) => w.outcome === "refused" || w.outcome === "declined");
+  if (refused.length) flags.push({ area: "live", text: `${refused.length} live write attempt(s) were refused or not approved - check why the AI tried them:`, items: [...new Set(refused.map((w) => w.tag))] });
   const s = diff.summary;
   const what = [];
   for (const p of diff.pous) {
@@ -132,7 +137,7 @@ export function buildChangeReport({ diff, toSnap, logEntries = [], evidence = []
     title: meta.title || `${meta.solution?.name ?? "Project"} change`,
     meta: { ...meta, generated },
     from: diff.from, to: diff.to, identical: diff.identical, summary: s,
-    what, flags, impact, logEntries, evidence, steps: testSteps(diff, flags), docs,
+    what, flags, impact, logEntries, liveWrites, evidence, steps: testSteps(diff, flags), docs,
     rollback: diff.from.backup ? { backup: diff.from.backup, path: diff.from.path } : diff.from.path ? { path: diff.from.path } : null,
     diffMarkdown: diffToMarkdown(diff),
   };
@@ -161,7 +166,7 @@ export function changeReportToMarkdown(r) {
   else out.push(...r.what.map((w) => `- ${w}`), "", "Full detail (every rung, line and value before/after): Appendix A.", "");
 
   out.push("## 2. Reason for change", "", m.reason ? String(m.reason).trim() : "_(state why the change is needed: fault, incident, improvement, request)_", "");
-  const why = r.logEntries.filter((e) => e.kind !== "change");
+  const why = r.logEntries.filter((e) => e.kind !== "change" && e.kind !== "plc-write");
   if (why.length) out.push("Related logbook entries:", "", ...why.map((e) => `- [[${e.page.replace(/^Log\//, "")}|${cell(e.title)}]] (${e.kind}${e.status ? `, ${e.status}` : ""}, ${d(e.date)}): ${cell(e.summary).slice(0, 300)}`), "");
 
   out.push("## 3. Scope and impact", "");
@@ -190,6 +195,11 @@ export function changeReportToMarkdown(r) {
   if (r.rollback) out.push(`- **Rollback point:** ${r.rollback.backup ? `ccw-mcp backup ${code(r.rollback.backup)}` : ""} ${code(r.rollback.path)} - restore by closing the solution in CCW, copying this folder back over the solution, then Build and Download.`);
   const changes = r.logEntries.filter((e) => e.kind === "change");
   if (changes.length) out.push("- **Edits recorded in the logbook:**", ...changes.map((e) => `  - ${d(e.date)} ${cell(e.title)}${e.author ? ` (${cell(e.author)})` : ""}`));
+  const lw = r.liveWrites ?? [];
+  if (lw.length) {
+    out.push("", "**Live writes to the controller in this period** (from the ccw-mcp write log; not in the project files):", "", "| Time (UTC) | Tag | Value | Outcome | Before → after | Reason |", "|---|---|---|---|---|---|");
+    for (const w of lw) out.push(`| ${d(w.time)} | ${code(w.tag)} | ${cell(JSON.stringify(w.value))} | ${w.outcome}${w.holds === false ? " (did not hold)" : ""}${w.why ? `: ${cell(w.why)}` : w.error ? `: ${cell(w.error)}` : ""} | ${w.outcome === "written" ? `${cell(JSON.stringify(w.before))} → ${cell(JSON.stringify(w.after))}` : ""} | ${cell(w.reason)} |`);
+  }
   out.push("", "| Step | Done | By | Date |", "|---|---|---|---|", "| Build in CCW (0 errors) | ☐ | | |", "| Download to the controller | ☐ | | |", "| Controller back in Run, no faults | ☐ | | |", "| PanelView application downloaded (if changed) | ☐ | | |", "");
 
   out.push("## 6. Verification", "", "### Automatic checks (run by ccw-mcp on the changed project)", "", "| Check | Result | Detail |", "|---|---|---|");
